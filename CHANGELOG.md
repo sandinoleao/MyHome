@@ -3,6 +3,27 @@
 Mudanças do MyHome. A versão fica no arquivo `VERSION`; ao mudar no `main`, o workflow
 **Release** publica o release `vX.Y.Z` com as notas da seção correspondente e a imagem Docker.
 
+## [1.1.0] - 2026-12-17
+
+Primeira versão do **app Android** do MyHome, publicado junto do servidor (`myhome-v1.1.0.apk`).
+
+### Adicionado
+
+- App Android (Android 8 ou mais novo), com o mesmo visual do MyHealth e da página do MyHome (Material 3,
+  fonte Poppins, cores do sistema no Android 12+ e modo escuro):
+  - **Entrar** com o endereço do servidor, usuário e senha. O servidor gera uma chave só para o aparelho,
+    que aparece (e pode ser revogada) em **Conta › Chaves de API**.
+  - **Início**: cartões por cômodo como na página, com o resumo de luzes acesas, aparelhos ligados,
+    potência e aparelhos offline. Toque no ícone liga e desliga; toque no cartão abre o aparelho;
+    persianas com abrir, parar e fechar.
+  - **Aparelhos**: lista com busca, estado, modelo e IP (e os ignorados, se quiser).
+  - **Página do aparelho**: relés, brilho, temperatura de cor, branco, cor (cores prontas e matiz),
+    persianas, medidas, histórico em gráfico (6 h, 24 h, 7 e 30 dias), informações e diário recente.
+  - **Energia** (7, 14 ou 30 dias), **Diário** agrupado por dia e **Agenda** (o administrador liga,
+    desliga e apaga agendamentos).
+  - Tudo atualiza ao vivo pelos eventos do servidor enquanto o app está aberto, com reconexão automática.
+- O workflow **Release** compila, testa e assina o APK e o anexa ao release.
+
 ## [1.0.0] - 2026-12-17
 
 Primeira versão do servidor MyHome.

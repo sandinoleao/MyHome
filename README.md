@@ -9,8 +9,8 @@ Servidor de automação residencial para aparelhos **Tasmota**: descobre os apar
 Home Assistant e guarda histórico, consumo de energia e diário. Roda em **Docker** (contêiner com
 SQLite, página web e API) e tem login com vários usuários.
 
-O servidor também é a base do futuro **app Android** do MyHome: a página usa a mesma
-[API](docs/API.md) que o app vai usar.
+Tem também o **app Android** do MyHome (o APK vem em cada [release](https://github.com/sandinoleao/MyHome/releases)),
+que usa a mesma [API](docs/API.md) da página. Veja [docs/ANDROID.md](docs/ANDROID.md).
 
 ## O que faz
 
@@ -121,11 +121,11 @@ Estrutura:
 
 ```text
 MyHome/
-├── VERSION                  versão do release (servidor e, no futuro, app)
+├── VERSION                  versão do release (servidor e app)
 ├── CHANGELOG.md             notas de cada versão (usadas no release)
 ├── docs/
 │   ├── API.md               API JSON e eventos ao vivo (página e app Android)
-│   └── ANDROID.md           como o app Android vai entrar neste repositório
+│   └── ANDROID.md           app Android: instalação, desenvolvimento e assinatura
 ├── server/                  servidor (Python: Flask, waitress, paho-mqtt, SQLite)
 │   ├── Dockerfile
 │   ├── docker-compose.yml
@@ -138,14 +138,16 @@ MyHome/
 │   │   ├── templates/       páginas (Jinja)
 │   │   └── static/          CSS, JavaScript e ícone
 │   └── tests/
+├── app/                     app Android (Kotlin, Jetpack Compose)
+├── build.gradle.kts, settings.gradle.kts, gradle/, gradlew
 └── .github/workflows/
-    ├── build.yml            testes, imagem Docker de teste e (quando existir) APK de depuração
-    └── release.yml          release, imagem ghcr.io e (quando existir) APK assinado
+    ├── build.yml            testes, imagem Docker de teste e APK de depuração
+    └── release.yml          release, imagem ghcr.io e APK assinado
 ```
 
 ## Releases
 
 1. Atualize `VERSION`, `VERSION` em `server/myhome/app.py` e adicione a seção `## [X.Y.Z]` ao `CHANGELOG.md`.
-2. Envie ao `main`. O workflow **Release** publica o release `vX.Y.Z` com as notas do CHANGELOG e a imagem
-   `ghcr.io/sandinoleao/myhome:X.Y.Z` e `:latest`.
+2. Envie ao `main`. O workflow **Release** publica o release `vX.Y.Z` com as notas do CHANGELOG, o APK
+   assinado `myhome-vX.Y.Z.apk` e a imagem `ghcr.io/sandinoleao/myhome:X.Y.Z` e `:latest`.
 3. No Hawky: `cont-update myhome` (recria o contêiner com a imagem nova; os dados ficam).

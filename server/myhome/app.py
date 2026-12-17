@@ -21,7 +21,7 @@ from . import tasmota as tm
 from .hub import Hub
 from .icons import ICONS, svg
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 USERNAME = re.compile(r"^[A-Za-z0-9._-]{2,32}$")
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")

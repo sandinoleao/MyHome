@@ -42,6 +42,23 @@ jobs:
       - name: Testes e APK
         if: steps.has.outputs.app == 'true'
         run: ./gradlew testDebugUnitTest assembleDebug
+      - name: Segredos de assinatura do release
+        if: steps.has.outputs.app == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=""
+          for n in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            [ -n "${!n}" ] || missing="$missing ANDROID_$n"
+          done
+          if [ -n "$missing" ]; then
+            echo "::warning::Segredos faltando para assinar o APK do release:$missing. Veja docs/ANDROID.md."
+          else
+            echo "::notice::Segredos de assinatura do APK configurados."
+          fi
       - uses: actions/upload-artifact@v4
         if: steps.has.outputs.app == 'true'
         with:

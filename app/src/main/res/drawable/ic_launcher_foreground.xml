@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ícone MyHome: casa com raio (o mesmo da página do servidor). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF" android:pathData="M54,31 L31,51 H37.5 V75 H70.5 V51 H77 Z" />
+    <path android:fillColor="#2F80ED" android:pathData="M55.5,47 L47,61 H53.5 L52,71 L61,56.5 H54.5 Z" />
+</vector>
