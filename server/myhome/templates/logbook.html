@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Diário · MyHome{% endblock %}
+{% block heading %}Diário{% endblock %}
+{% block content %}
+<form class="inline" method="get">
+  <select name="aparelho" onchange="this.form.submit()" aria-label="Aparelho">
+    <option value="">Todos os aparelhos</option>
+    {% for d in devices %}<option value="{{ d.id }}" {% if d.id == device_id %}selected{% endif %}>{{ d.name }}</option>{% endfor %}
+  </select>
+</form>
+<div class="card">
+{% set ns = namespace(day="") %}
+{% for e in entries %}
+  {% set day = e.at|dt %}
+  {% if day[:10] != ns.day %}{% set ns.day = day[:10] %}<div class="log-day">{{ ns.day }}</div>{% endif %}
+  <div class="log-item"><time>{{ day[11:] }}</time>
+    <span>{% if e.device_id and not device_id %}<a href="{{ url_for('device', device_id=e.device_id) }}">{{ e.text }}</a>{% else %}{{ e.text }}{% endif %}</span></div>
+{% else %}
+  <p class="empty">Nada registrado ainda.</p>
+{% endfor %}
+</div>
+{% if entries|length == 200 %}
+<p><a class="secondary" href="{{ url_for('logbook_page', aparelho=device_id or '', antes=entries[-1].id) }}">Mais antigos</a></p>
+{% endif %}
+{% endblock %}

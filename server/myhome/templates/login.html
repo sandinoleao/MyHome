@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Entrar · MyHome{% endblock %}
+{% block bare %}
+<form class="card login" method="post">
+  <div class="brand big"><img src="{{ url_for('static', filename='icon.svg') }}" alt=""><span class="word"><span>My</span><b>Home</b></span></div>
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label>Usuário<input name="username" autocomplete="username" required autofocus></label>
+  <label>Senha<input name="password" type="password" autocomplete="current-password" required></label>
+  <button class="primary">Entrar</button>
+</form>
+{% endblock %}

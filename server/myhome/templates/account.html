@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Conta · MyHome{% endblock %}
+{% block heading %}Conta{% endblock %}
+{% block content %}
+<div class="grid2">
+  <form class="card form" method="post" action="{{ url_for('set_name') }}">
+    <h3>{{ icon('account', 20) }}Perfil</h3>
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <label>Usuário<input value="{{ me.username }}" disabled></label>
+    <label>Papel<input value="{{ 'Administrador' if me.is_admin else 'Usuário' }}" disabled></label>
+    <label>Nome<input name="name" value="{{ me.name }}" maxlength="80" placeholder="Seu nome" autocomplete="name"></label>
+    <button class="primary">Salvar</button>
+  </form>
+  <form class="card form" method="post">
+    <h3>{{ icon('key', 20) }}Alterar senha</h3>
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <label>Senha atual<input name="current" type="password" autocomplete="current-password" required></label>
+    <label>Nova senha<input name="new" type="password" autocomplete="new-password" minlength="8" required></label>
+    <label>Confirmar<input name="confirm" type="password" autocomplete="new-password" minlength="8" required></label>
+    <button class="primary">Salvar</button>
+  </form>
+</div>
+
+<h2>Chaves de API</h2>
+<p class="muted">Dão acesso ao MyHome com as permissões de <strong>{{ me.username }}</strong>, para o app ou integrações. O app gera a própria chave ao entrar com usuário e senha; aqui você vê e revoga. A chave é mostrada uma única vez.</p>
+{% if new_key %}
+<div class="card newkey">
+  <div class="muted">Nova chave “{{ new_key.name }}”. Copie agora: ela não será mostrada de novo.</div>
+  <code id="key">{{ new_key.key }}</code>
+  <button class="link" onclick="navigator.clipboard.writeText(document.getElementById('key').textContent);this.textContent='Copiada'">Copiar</button>
+</div>
+{% endif %}
+<div class="card table">
+<table>
+  <thead><tr><th>Nome</th><th>Criada</th><th>Último uso</th><th></th></tr></thead>
+  <tbody>
+  {% for k in keys %}
+    <tr>
+      <td>{{ k.name }}</td>
+      <td>{{ k.created_at|dt }}</td>
+      <td>{{ k.last_used_at|dt if k.last_used_at else "—" }}</td>
+      <td class="num"><form method="post" action="{{ url_for('revoke_key', key_id=k.id) }}" onsubmit="return confirm('Revogar esta chave? O app que a usa deixa de funcionar.')">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="link danger">Revogar</button></form></td>
+    </tr>
+  {% else %}
+    <tr><td colspan="4" class="muted">Nenhuma chave.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<form class="inline" method="post" action="{{ url_for('create_key') }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input name="name" placeholder="Nome (ex.: celular)" maxlength="60">
+  <button class="primary">Gerar chave</button>
+</form>
+{% endblock %}

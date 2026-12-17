@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Energia · MyHome{% endblock %}
+{% block heading %}Energia{% endblock %}
+{% block content %}
+<div class="stats" id="stats"></div>
+<div class="card">
+  <div class="chart-head">
+    <h3 style="margin:0">Consumo por dia</h3>
+    <div class="tabs" id="periods" style="margin:0">
+      <button data-days="7">7 dias</button><button class="on" data-days="30">30 dias</button><button data-days="90">90 dias</button><button data-days="365">1 ano</button>
+    </div>
+  </div>
+  <svg class="chart" id="chart"></svg>
+  <div class="chart-tip" id="tip"></div>
+</div>
+<div class="card table" id="table"></div>
+<p class="muted">O consumo de cada dia é o maior valor de “Energia hoje” (<code class="cmd">ENERGY.Today</code>) que o aparelho informou naquele dia. Tomadas e medidores Tasmota enviam esse valor a cada TelePeriod (padrão: 5 minutos).</p>
+{% endblock %}
+{% block scripts %}
+<script>
+MyHome.energyPage({stats: document.getElementById("stats"), chart: document.getElementById("chart"), tip: document.getElementById("tip"),
+  table: document.getElementById("table"), periods: document.getElementById("periods")}).catch(e => MyHome.toast(e.message));
+</script>
+{% endblock %}

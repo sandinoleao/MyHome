@@ -1,0 +1,151 @@
+name: Release
+
+# Publica um release quando o arquivo VERSION muda no main (ou manualmente em
+# Actions > Release > Run workflow). O release vX.Y.Z traz:
+#   - as notas da seção [X.Y.Z] do CHANGELOG.md;
+#   - a imagem Docker ghcr.io/<dono>/myhome:X.Y.Z e :latest (amd64 e arm64);
+#   - o APK assinado do app Android, quando o projeto Android existir (app/ + gradlew).
+on:
+  push:
+    branches: [main]
+    paths:
+      - VERSION
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      exists: ${{ steps.v.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ler versão
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          TAG="v${VERSION}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release $TAG já existe, nada a fazer."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Conferir versão e CHANGELOG
+        if: steps.v.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          grep -q "^VERSION = \"$VERSION\"" server/myhome/app.py \
+            || { echo "::error::server/myhome/app.py não está na versão $VERSION"; exit 1; }
+          grep -q "^## \[$VERSION\]" CHANGELOG.md \
+            || { echo "::error::CHANGELOG.md não tem a seção [$VERSION]"; exit 1; }
+          # Notas do release: a seção desta versão, até a próxima "## ["
+          awk -v v="$VERSION" '
+            $0 ~ "^## \\[" v "\\]" {on=1; next}
+            on && /^## \[/ {exit}
+            on {print}
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+
+      - uses: actions/setup-python@v5
+        if: steps.v.outputs.exists == 'false'
+        with:
+          python-version: "3.13"
+
+      - name: Testes do servidor
+        if: steps.v.outputs.exists == 'false'
+        working-directory: server
+        run: |
+          pip install -r requirements.txt pytest
+          python -m pytest -q tests
+
+      # ---------------------------------------------------------------- app Android (quando existir)
+      - name: Projeto Android presente?
+        id: android
+        if: steps.v.outputs.exists == 'false'
+        run: echo "app=$([ -f gradlew ] && [ -d app ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        if: steps.android.outputs.app == 'true'
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Preparar chave de assinatura
+        if: steps.android.outputs.app == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::Segredo ANDROID_KEYSTORE_BASE64 não configurado. Veja docs/ANDROID.md."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
+      - name: Compilar APK
+        if: steps.android.outputs.app == 'true'
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew testDebugUnitTest assembleRelease -PversionName="${{ steps.v.outputs.version }}"
+          cp app/build/outputs/apk/release/app-release.apk "myhome-${{ steps.v.outputs.tag }}.apk"
+
+      # ---------------------------------------------------------------- release
+      - name: Publicar release
+        if: steps.v.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          gh release create "${{ steps.v.outputs.tag }}" myhome-*.apk \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "MyHome ${{ steps.v.outputs.tag }}" \
+            --notes-file "$RUNNER_TEMP/notes.md"
+
+  # Imagem Docker do servidor: ghcr.io/<dono>/myhome:<versão> e :latest
+  server-image:
+    needs: release
+    if: needs.release.outputs.exists == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Nome da imagem
+        id: img
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/myhome" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: server
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.img.outputs.name }}:${{ needs.release.outputs.version }}
+            ${{ steps.img.outputs.name }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.title=MyHome
+            org.opencontainers.image.description=Servidor MyHome: controle de aparelhos Tasmota
+            org.opencontainers.image.version=${{ needs.release.outputs.version }}

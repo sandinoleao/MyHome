@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Visão geral · MyHome{% endblock %}
+{% block heading %}Visão geral{% endblock %}
+{% block content %}
+<div id="dashboard"><p class="muted">Carregando…</p></div>
+{% endblock %}
+{% block scripts %}<script>MyHome.overview(document.getElementById("dashboard")).catch(e => MyHome.toast(e.message));</script>{% endblock %}

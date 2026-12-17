@@ -1,0 +1,49 @@
+name: Build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Testes do servidor
+        working-directory: server
+        run: |
+          pip install -r requirements.txt pytest
+          python -m pytest -q tests
+      - name: Versão do servidor igual a VERSION
+        run: |
+          V="$(tr -d '[:space:]' < VERSION)"
+          grep -q "^VERSION = \"$V\"" server/myhome/app.py \
+            || { echo "::error::server/myhome/app.py não está na versão $V"; exit 1; }
+      - name: Imagem Docker (sem publicar)
+        run: docker build -t myhome:ci server
+
+  # App Android: roda só quando o projeto Gradle existir na raiz (app/ + gradlew), como no MyHealth.
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Projeto Android presente?
+        id: has
+        run: echo "app=$([ -f gradlew ] && [ -d app ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        if: steps.has.outputs.app == 'true'
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Testes e APK
+        if: steps.has.outputs.app == 'true'
+        run: ./gradlew testDebugUnitTest assembleDebug
+      - uses: actions/upload-artifact@v4
+        if: steps.has.outputs.app == 'true'
+        with:
+          name: myhome-apk-debug
+          path: app/build/outputs/apk/debug/app-debug.apk

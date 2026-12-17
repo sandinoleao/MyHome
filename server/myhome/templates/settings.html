@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Configurações · MyHome{% endblock %}
+{% block heading %}Configurações{% endblock %}
+{% block content %}
+<div class="grid2">
+  <div class="card">
+    <h3>{{ icon('wifi', 20) }}Broker MQTT</h3>
+    <dl class="kv">
+      <dt>Estado</dt><dd><span class="dot {{ 'on' if hub.connected else 'off' }}"></span> {{ "Conectado" if hub.connected else ("Desconectado" if cfg.MQTT_HOST else "Não configurado") }}{% if hub.last_error and not hub.connected %} <span class="muted">({{ hub.last_error }})</span>{% endif %}</dd>
+      <dt>Endereço</dt><dd>{{ cfg.MQTT_HOST or "—" }}:{{ cfg.MQTT_PORT }}</dd>
+      <dt>Usuário</dt><dd>{{ cfg.MQTT_USER or "sem autenticação" }}</dd>
+      <dt>Descoberta</dt><dd>{{ cfg.DISCOVERY_PREFIX }}/#</dd>
+      <dt>Tópico de grupo</dt><dd>{{ cfg.GROUP_TOPIC }}</dd>
+      <dt>Histórico</dt><dd>{{ cfg.HISTORY_DAYS }} dias</dd>
+    </dl>
+    <p class="muted">Esses valores vêm das variáveis de ambiente do contêiner (<code class="cmd">MYHOME_MQTT_HOST</code>, <code class="cmd">MYHOME_MQTT_PORT</code>, <code class="cmd">MYHOME_MQTT_USER</code>, <code class="cmd">MYHOME_MQTT_PASSWORD</code>, <code class="cmd">MYHOME_HISTORY_DAYS</code>).</p>
+  </div>
+  <div class="card">
+    <h3>{{ icon('console', 20) }}Configurar um Tasmota</h3>
+    <p class="muted">No console do Tasmota (página do aparelho › Tools › Console), envie:</p>
+    <p><code class="cmd">Backlog MqttHost {{ cfg.MQTT_HOST or "IP-DO-BROKER" }}; MqttPort {{ cfg.MQTT_PORT }}; SetOption19 0</code></p>
+    <p class="muted"><code class="cmd">SetOption19 0</code> liga a descoberta nativa do Tasmota, que o MyHome e o Home Assistant usam ao mesmo tempo. Cada aparelho precisa de um <code class="cmd">Topic</code> diferente. Para medições mais frequentes, use <code class="cmd">TelePeriod 60</code>.</p>
+  </div>
+</div>
+
+<h2>Cômodos</h2>
+<p class="muted">Os cômodos agrupam os aparelhos na Visão geral, nesta ordem. Defina o cômodo de cada aparelho na página dele.</p>
+<div class="card table">
+<table>
+  <thead><tr><th>Ordem</th><th>Nome</th><th class="num">Aparelhos</th><th></th></tr></thead>
+  <tbody>
+  {% for r in rooms %}
+  <tr>
+    <td>
+      <form method="post" action="{{ url_for('move_room', room_id=r.id) }}" style="display:inline-flex;gap:2px;margin:0">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <button class="icon-btn" name="dir" value="up" title="Subir" {% if loop.first %}disabled{% endif %}>{{ icon('chevron-up', 20) }}</button>
+        <button class="icon-btn" name="dir" value="down" title="Descer" {% if loop.last %}disabled{% endif %}>{{ icon('chevron-down', 20) }}</button>
+      </form>
+    </td>
+    <td><form class="row" method="post" action="{{ url_for('rename_room', room_id=r.id) }}" style="justify-content:flex-start">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input name="name" value="{{ r.name }}" maxlength="80" required><button class="link">Salvar</button></form></td>
+    <td class="num">{{ counts.get(r.id, 0) }}</td>
+    <td class="num"><form method="post" action="{{ url_for('delete_room', room_id=r.id) }}" onsubmit="return confirm('Apagar o cômodo {{ r.name }}?')">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="link danger">Apagar</button></form></td>
+  </tr>
+  {% else %}
+  <tr><td colspan="4" class="muted">Nenhum cômodo.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<form class="inline" method="post" action="{{ url_for('create_room') }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input name="name" placeholder="Novo cômodo (ex.: Sala)" maxlength="80" required>
+  <button class="primary">{{ icon('plus', 18) }}Criar</button>
+</form>
+{% endblock %}

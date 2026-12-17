@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Usuários · MyHome{% endblock %}
+{% block heading %}Usuários{% endblock %}
+{% block content %}
+<p class="muted"><strong>Administradores</strong> configuram aparelhos, cômodos, agendamentos e usuários e usam o console. <strong>Usuários</strong> veem e controlam os aparelhos (ligar, brilho, cor, persianas), a energia e o diário.</p>
+<div class="card table">
+<table>
+  <thead><tr><th>Usuário</th><th>Nome</th><th class="num">Chaves</th><th>Último uso do app</th><th>Admin</th><th>Nova senha</th><th></th></tr></thead>
+  <tbody>
+  {% for u in users %}
+    <tr>
+      <td>{{ u.username }}</td>
+      <td><form class="row" method="post" action="{{ url_for('rename_user', user_id=u.id) }}" style="justify-content:flex-start">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input name="name" value="{{ u.name }}" maxlength="80" placeholder="Nome">
+        <button class="link">Salvar</button></form></td>
+      <td class="num">{{ u["keys"] }}</td>
+      <td>{{ u.last|dt }}</td>
+      <td><form method="post" action="{{ url_for('toggle_admin', user_id=u.id) }}">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <button class="link" {% if u.id == me.id %}disabled{% endif %}>{{ "Sim" if u.is_admin else "Não" }}</button></form></td>
+      <td><form class="row" method="post" action="{{ url_for('reset_password', user_id=u.id) }}" style="justify-content:flex-start">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <input name="password" type="password" minlength="8" placeholder="mín. 8 caracteres" autocomplete="new-password" required>
+        <button class="link">Salvar</button></form></td>
+      <td>{% if u.id != me.id %}<form method="post" action="{{ url_for('delete_user', user_id=u.id) }}" onsubmit="return confirm('Apagar {{ u.username }}?')">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="link danger">Apagar</button></form>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+
+<h2>Novo usuário</h2>
+<form class="card form" method="post">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label>Usuário<input name="username" pattern="[A-Za-z0-9._\-]{2,32}" autocomplete="off" required></label>
+  <label>Nome<input name="name" maxlength="80" placeholder="opcional"></label>
+  <label>Senha<input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
+  <label class="check"><input type="checkbox" name="admin"> Administrador</label>
+  <button class="primary">Criar</button>
+</form>
+{% endblock %}

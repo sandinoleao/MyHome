@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}{{ dev.name }} · MyHome{% endblock %}
+{% block heading %}<a href="{{ url_for('devices') }}" style="color:inherit">Dispositivos</a> <span class="muted">›</span> {{ dev.name }}{% endblock %}
+{% block content %}
+<div class="card" id="dev-head"></div>
+<div class="grid2">
+  <div class="stack">
+    <div class="card"><h3>Controles</h3><div id="dev-controls"></div></div>
+    <div class="card sensor-list"><h3>Sensores</h3><div id="dev-sensors"></div></div>
+    <div class="card" hidden>
+      <div class="chart-head">
+        <h3 style="margin:0">Histórico</h3>
+        <select id="hist-key" aria-label="Medida"></select>
+      </div>
+      <div class="tabs" id="hist-periods">
+        <button class="on" data-hours="24">24 h</button><button data-hours="168">7 dias</button>
+        <button data-hours="720">30 dias</button><button data-hours="8760">1 ano</button>
+      </div>
+      <svg class="chart" id="hist-chart"></svg>
+      <div class="chart-tip" id="hist-tip"></div>
+    </div>
+  </div>
+  <div class="stack">
+    <div class="card"><h3>Informações</h3><div id="dev-info"></div></div>
+    {% if schedules %}
+    <div class="card"><h3>Agendamentos</h3>
+      {% for s in schedules %}
+      <div class="ctrl-row">{{ icon('clock') }}<div class="grow">{{ s.time }} · {{ s.action }}<div class="muted">{{ s.days_text }}{% if not s.enabled %} · pausado{% endif %}</div></div></div>
+      {% endfor %}
+      <p><a href="{{ url_for('schedules') }}">Ver agendamentos</a></p>
+    </div>
+    {% endif %}
+    <div class="card"><h3>Diário</h3>
+      <div id="dev-log">
+      {% for e in log %}<div class="log-item"><time title="{{ e.at|dt }}">{{ e.at|dt }}</time><span>{{ e.text }}</span></div>{% endfor %}
+      </div>
+      {% if not log %}<p class="muted">Nada registrado ainda.</p>{% endif %}
+      <p><a href="{{ url_for('logbook_page', aparelho=dev.id) }}">Ver diário completo</a></p>
+    </div>
+  </div>
+</div>
+
+{% if me.is_admin %}
+<h2>Administração</h2>
+<div class="grid2">
+  <form class="card form" method="post" action="{{ url_for('update_device', device_id=dev.id) }}">
+    <h3>{{ icon('cog', 20) }}Configurações</h3>
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <label>Nome<input name="name" value="{{ custom_name }}" maxlength="80" placeholder="{{ dev.name }}"></label>
+    <label>Cômodo
+      <select name="room_id">
+        <option value="">Sem cômodo</option>
+        {% for r in rooms %}<option value="{{ r.id }}" {% if r.id == dev.room_id %}selected{% endif %}>{{ r.name }}</option>{% endfor %}
+      </select>
+    </label>
+    {% if dev.relays|length > 1 %}
+      {% for r in dev.relays %}
+      <label>Nome do relé {{ r.index }}<input name="relay_{{ r.index }}" value="{{ relay_custom.get(r.index|string, '') }}" maxlength="80" placeholder="{{ r.name }}"></label>
+      {% endfor %}
+    {% endif %}
+    <label class="check"><input type="checkbox" name="hidden" {% if dev.hidden %}checked{% endif %}> Ocultar da Visão geral</label>
+    {% if not rooms %}<p class="muted">Crie cômodos em <a href="{{ url_for('settings') }}">Configurações</a>.</p>{% endif %}
+    <button class="primary">Salvar</button>
+  </form>
+  <div class="stack">
+    <div class="card">
+      <h3>{{ icon('console', 20) }}Console</h3>
+      <p class="muted">Envia qualquer comando do Tasmota (ex.: <code class="cmd">Status 0</code>, <code class="cmd">TelePeriod 60</code>, <code class="cmd">SetOption19 0</code>). As respostas aparecem abaixo.</p>
+      <form class="inline" id="console" style="margin:0"><input placeholder="Comando" autocomplete="off" spellcheck="false"><button class="primary">Enviar</button></form>
+      <div class="console-out" id="console-out"></div>
+    </div>
+    <div class="card">
+      <h3>Remover</h3>
+      <p class="muted">Ignorar esconde o aparelho em todo o MyHome e descarta as mensagens dele (dá para restaurar em Dispositivos). Apagar remove histórico e agendamentos; se ele continuar enviando mensagens, volta a aparecer.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <form method="post" action="{{ url_for('ignore_device', device_id=dev.id) }}" onsubmit="return confirm('Ignorar {{ dev.name }}?')"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <button class="secondary">{{ icon('eye-off', 18) }}Ignorar</button></form>
+        <form method="post" action="{{ url_for('delete_device', device_id=dev.id) }}" onsubmit="return confirm('Apagar {{ dev.name }} com todo o histórico?')"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <button class="secondary danger">{{ icon('delete', 18) }}Apagar</button></form>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+<script>
+const chart = MyHome.historyCard({{ dev.id }}, document.getElementById("hist-chart"), document.getElementById("hist-tip"),
+  document.getElementById("hist-key"), document.getElementById("hist-periods"));
+MyHome.devicePage({{ dev.id }}, {
+  head: document.getElementById("dev-head"), controls: document.getElementById("dev-controls"),
+  sensors: document.getElementById("dev-sensors"), info: document.getElementById("dev-info"), chart,
+  log: document.getElementById("dev-log"), console: document.getElementById("console"), consoleOut: document.getElementById("console-out"),
+}).then(() => chart.init()).catch(e => MyHome.toast(e.message));
+</script>
+{% endblock %}

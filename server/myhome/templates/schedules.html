@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}Agendamentos · MyHome{% endblock %}
+{% block heading %}Agendamentos{% endblock %}
+{% block content %}
+<div class="card table">
+<table>
+  <thead><tr><th>Horário</th><th>Dias</th><th>Aparelho</th><th>Ação</th><th>Nome</th><th>Última execução</th>{% if me.is_admin %}<th>Ativo</th><th></th>{% endif %}</tr></thead>
+  <tbody>
+  {% for s in schedules %}
+  <tr>
+    <td><strong>{{ s.time }}</strong></td>
+    <td>{{ s.days_text }}</td>
+    <td><a href="{{ url_for('device', device_id=s.device_id) }}">{{ s.device_name }}</a></td>
+    <td>{{ s.action }}</td>
+    <td>{{ s.name or "—" }}</td>
+    <td>{{ s.last_run or "—" }}</td>
+    {% if me.is_admin %}
+    <td><form method="post" action="{{ url_for('toggle_schedule', schedule_id=s.id) }}"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <label class="toggle"><input type="checkbox" role="switch" {% if s.enabled %}checked{% endif %} onchange="this.form.submit()" aria-label="Ativo"></label></form></td>
+    <td><form method="post" action="{{ url_for('delete_schedule', schedule_id=s.id) }}" onsubmit="return confirm('Apagar este agendamento?')">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="link danger">Apagar</button></form></td>
+    {% endif %}
+  </tr>
+  {% else %}
+  <tr><td colspan="8" class="muted">Nenhum agendamento.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="muted">Os horários seguem o fuso do servidor ({{ timezone }}). Um agendamento roda uma vez no minuto marcado, nos dias escolhidos.</p>
+
+{% if me.is_admin %}
+<h2>Novo agendamento</h2>
+{% if devices %}
+<form class="card form wide" method="post" id="schedule-form">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <div class="row-fields">
+    <label>Aparelho<select name="device_id" required>{% for d in devices %}<option value="{{ d.id }}">{{ d.name }}{% if d.room %} · {{ d.room }}{% endif %}</option>{% endfor %}</select></label>
+    <label>Ação<select name="action"></select></label>
+    <label>Relé<select name="relay"></select></label>
+  </div>
+  <div class="row-fields value-box" hidden>
+    <label class="command-box" hidden>Comando<input name="command" placeholder="ex.: Backlog Power1 ON; Delay 600; Power1 OFF" spellcheck="false"></label>
+    <label>Valor<input name="value" placeholder="ex.: 50, #FF8000, 300"></label>
+  </div>
+  <div class="row-fields">
+    <label>Horário<input name="time" type="time" required></label>
+    <label>Nome<input name="name" maxlength="80" placeholder="opcional"></label>
+  </div>
+  <div class="days">
+    {% for d in ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"] %}
+    <label><input type="checkbox" name="days" value="{{ loop.index0 }}" checked> {{ d }}</label>
+    {% endfor %}
+  </div>
+  <div><button class="primary">{{ icon('plus', 18) }}Criar</button></div>
+</form>
+{% else %}
+<p class="muted">Nenhum aparelho que possa ser controlado ainda.</p>
+{% endif %}
+{% endif %}
+{% endblock %}
+{% block scripts %}
+{% if me.is_admin and devices %}<script>MyHome.scheduleForm(document.getElementById("schedule-form"), {{ devices|tojson }});</script>{% endif %}
+{% endblock %}

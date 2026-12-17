@@ -1,0 +1,151 @@
+<p align="center">
+  <img src="server/myhome/static/icon.svg" width="96" alt="MyHome" />
+</p>
+
+# MyHome
+
+Servidor de automação residencial para aparelhos **Tasmota**: descobre os aparelhos pelo **MQTT**
+(o mesmo broker do Home Assistant) ou pela rede (**HTTP**), mostra tudo numa página no estilo do
+Home Assistant e guarda histórico, consumo de energia e diário. Roda em **Docker** (contêiner com
+SQLite, página web e API) e tem login com vários usuários.
+
+O servidor também é a base do futuro **app Android** do MyHome: a página usa a mesma
+[API](docs/API.md) que o app vai usar.
+
+## O que faz
+
+- **Visão geral**: cartões por cômodo para luzes, tomadas, persianas e sensores (temperatura, umidade,
+  potência…). Toque no ícone para ligar/desligar; toque no cartão para abrir o aparelho. Tudo atualiza
+  ao vivo, sem recarregar a página.
+- **Dispositivos**: lista com estado, IP, modelo, firmware, sinal Wi-Fi e última mensagem. O
+  administrador busca aparelhos, adiciona Tasmota sem MQTT pelo IP, ignora ou apaga aparelhos.
+- **Página do aparelho**: relés, brilho, temperatura de cor, cor, persianas, sensores, gráfico do
+  histórico (24 h, 7 dias, 30 dias, 1 ano), diário, informações e link para a página do Tasmota. Para o
+  administrador: nome, cômodo, nomes dos relés, ocultar da Visão geral e **console** de comandos.
+- **Energia**: potência atual, consumo de hoje e consumo por dia (7, 30, 90 dias ou 1 ano) das tomadas
+  e medidores com Tasmota.
+- **Diário**: ligou/desligou (e quem mandou: usuário ou agendamento), online/offline, aparelhos novos.
+- **Agendamentos**: ligar, desligar, alternar, brilho, cor, temperatura de cor, posição da persiana ou
+  qualquer comando Tasmota num horário, nos dias da semana escolhidos.
+- **Modo escuro** automático (segue o sistema) e layout para celular, com instalação como app pelo
+  navegador.
+
+## Aparelhos Tasmota
+
+O MyHome conversa com o Tasmota pelos tópicos padrão (`FullTopic` `%prefix%/%topic%/`):
+
+| Tópico | Uso |
+|---|---|
+| `tasmota/discovery/<MAC>/config` e `/sensors` | descoberta nativa: nome, IP, relés, tipo de luz, sensores |
+| `tele/<topic>/LWT` | online / offline |
+| `tele/<topic>/STATE` | relés, brilho, cor, Wi-Fi, tempo ligado |
+| `tele/<topic>/SENSOR` | sensores e energia (vai para o histórico) |
+| `stat/<topic>/RESULT`, `stat/<topic>/POWER<n>`, `stat/<topic>/STATUS*` | respostas aos comandos |
+| `cmnd/<topic>/<comando>` | comandos enviados pelo MyHome |
+
+Para ligar um Tasmota ao broker, use o console dele (**Tools › Console**):
+
+```
+Backlog MqttHost 192.168.1.3; MqttPort 1883; SetOption19 0
+```
+
+- `SetOption19 0` liga a **descoberta nativa**, usada ao mesmo tempo pelo MyHome e pelo Home Assistant
+  (integração Tasmota). Sem ela o MyHome também encontra o aparelho, pelas mensagens `tele`/`stat`.
+- Cada aparelho precisa de um `Topic` diferente.
+- Para medições mais frequentes (histórico e energia), use `TelePeriod 60` (o padrão é 300 segundos).
+- Aparelhos que só respondem por HTTP: **Dispositivos › Adicionar por IP** (com o usuário e a senha da
+  página do Tasmota, se houver). O MyHome consulta `Status 0` a cada 30 segundos.
+
+### Convivência com o Home Assistant
+
+O MyHome e o Home Assistant podem usar o mesmo broker e os mesmos aparelhos ao mesmo tempo: os dois
+leem as mesmas mensagens e mandam comandos pelos mesmos tópicos, então um vê o que o outro faz.
+A ideia é migrar aos poucos e, no futuro, desligar a integração Tasmota do Home Assistant.
+
+## Servidor (Docker)
+
+```bash
+docker run -d --name myhome --restart unless-stopped -p 8080:8080 \
+  -e MYHOME_MQTT_HOST=192.168.1.3 \
+  -e MYHOME_USER=admin -e MYHOME_PASSWORD='troque-esta-senha' \
+  -v myhome-data:/data ghcr.io/sandinoleao/myhome:latest
+```
+
+Ou `docker compose up -d` com o [`server/docker-compose.yml`](server/docker-compose.yml)
+(troque `image:` por `build: .` para compilar localmente). No Hawky, o MyHome é instalado pelo
+`hawky-install` (`containers/myhome-install.sh`, porta **8099**).
+
+| Variável | Padrão | Uso |
+|---|---|---|
+| `MYHOME_MQTT_HOST` | vazio (sem MQTT) | endereço do broker MQTT |
+| `MYHOME_MQTT_PORT` | `1883` | porta do broker |
+| `MYHOME_MQTT_USER` / `MYHOME_MQTT_PASSWORD` | vazio | login no broker, se ele exigir |
+| `MYHOME_MQTT_CLIENT_ID` | `myhome` | identificação no broker |
+| `MYHOME_DISCOVERY_PREFIX` | `tasmota/discovery` | prefixo da descoberta nativa do Tasmota |
+| `MYHOME_GROUP_TOPIC` | `tasmotas` | tópico de grupo usado em **Buscar** |
+| `MYHOME_HISTORY_DAYS` | `365` | dias de histórico e diário guardados |
+| `MYHOME_USER` | `admin` | administrador criado na primeira execução |
+| `MYHOME_PASSWORD` | gerada e mostrada no log | senha inicial (depois, troque em **Conta**) |
+| `TZ` | `America/Sao_Paulo` | fuso das datas e dos agendamentos |
+| `PORT` | `8080` | porta HTTP |
+
+Mantenha o volume `/data`: sem ele, aparelhos, histórico e usuários somem ao recriar o contêiner.
+Sem `MYHOME_PASSWORD`, a senha do primeiro administrador aparece no log:
+
+```bash
+docker logs myhome 2>&1 | grep "Usuário criado"
+```
+
+Para acesso fora de casa, use um proxy reverso com HTTPS (ou a VPN).
+
+### Usuários
+
+- O primeiro usuário é **administrador**. Em **Usuários**, ele cria contas, redefine senhas, concede ou
+  retira o papel de administrador e apaga usuários.
+- **Administrador**: tudo, inclusive aparelhos (nome, cômodo, ocultar, ignorar, apagar, adicionar por IP),
+  cômodos, agendamentos, usuários e o **console** de comandos Tasmota.
+- **Usuário**: vê e controla os aparelhos (ligar/desligar, brilho, cor, temperatura de cor, persianas), a
+  energia, o diário e os agendamentos (sem alterar).
+- Cada usuário gerencia o próprio perfil, a própria senha e as próprias **chaves de API** em **Conta**.
+
+## Desenvolvimento
+
+```bash
+cd server
+pip install -r requirements.txt pytest
+python -m pytest -q tests
+MYHOME_DB=./dev.db MYHOME_PASSWORD=segredo123 MYHOME_MQTT_HOST=192.168.1.3 python -m myhome
+```
+
+Estrutura:
+
+```text
+MyHome/
+├── VERSION                  versão do release (servidor e, no futuro, app)
+├── CHANGELOG.md             notas de cada versão (usadas no release)
+├── docs/
+│   ├── API.md               API JSON e eventos ao vivo (página e app Android)
+│   └── ANDROID.md           como o app Android vai entrar neste repositório
+├── server/                  servidor (Python: Flask, waitress, paho-mqtt, SQLite)
+│   ├── Dockerfile
+│   ├── docker-compose.yml
+│   ├── myhome/
+│   │   ├── app.py           páginas, login, papéis e API
+│   │   ├── hub.py           MQTT, estado dos aparelhos, HTTP, histórico, diário, eventos
+│   │   ├── tasmota.py       interpretação das mensagens e validação de comandos
+│   │   ├── scheduler.py     agendamentos
+│   │   ├── db.py            banco SQLite
+│   │   ├── templates/       páginas (Jinja)
+│   │   └── static/          CSS, JavaScript e ícone
+│   └── tests/
+└── .github/workflows/
+    ├── build.yml            testes, imagem Docker de teste e (quando existir) APK de depuração
+    └── release.yml          release, imagem ghcr.io e (quando existir) APK assinado
+```
+
+## Releases
+
+1. Atualize `VERSION`, `VERSION` em `server/myhome/app.py` e adicione a seção `## [X.Y.Z]` ao `CHANGELOG.md`.
+2. Envie ao `main`. O workflow **Release** publica o release `vX.Y.Z` com as notas do CHANGELOG e a imagem
+   `ghcr.io/sandinoleao/myhome:X.Y.Z` e `:latest`.
+3. No Hawky: `cont-update myhome` (recria o contêiner com a imagem nova; os dados ficam).

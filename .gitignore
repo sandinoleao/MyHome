@@ -1,0 +1,22 @@
+# Servidor (Python)
+__pycache__/
+.pytest_cache/
+*.pyc
+.venv/
+*.db
+*.db-shm
+*.db-wal
+
+# App Android (Gradle), quando existir
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+captures/
+.kotlin/
+*.jks
+*.keystore
+
+.DS_Store
+dist/

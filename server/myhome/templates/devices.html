@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Dispositivos · MyHome{% endblock %}
+{% block heading %}Dispositivos{% endblock %}
+{% block actions %}
+{% if me.is_admin %}
+<form method="post" action="{{ url_for('discover') }}" style="margin:0"><input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <button class="secondary" title="Pede a todos os Tasmota do broker que se apresentem">{{ icon('magnify', 18) }}Buscar</button></form>
+{% endif %}
+{% endblock %}
+{% block content %}
+<form class="inline" onsubmit="return false"><input id="search" type="search" placeholder="Filtrar por nome, cômodo, IP…" autocomplete="off"></form>
+<div class="card table" id="list"><p class="muted" style="padding:16px">Carregando…</p></div>
+
+{% if me.is_admin %}
+<h2>Adicionar por IP</h2>
+<p class="muted">Para Tasmota sem MQTT: o MyHome consulta o aparelho pela rede a cada 30 segundos (comando <code class="cmd">Status 0</code>). Aparelhos com MQTT aparecem sozinhos.</p>
+<form class="card form wide" method="post" action="{{ url_for('add_http_device') }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <div class="row-fields">
+    <label>IP ou nome<input name="host" placeholder="192.168.1.50" required></label>
+    <label>Usuário da página<input name="user" placeholder="se houver senha (admin)" autocomplete="off"></label>
+    <label>Senha da página<input name="password" type="password" autocomplete="new-password"></label>
+  </div>
+  <div><button class="primary">{{ icon('plus', 18) }}Adicionar</button></div>
+</form>
+
+{% if ignored %}
+<h2>Ignorados</h2>
+<div class="card table">
+<table>
+  <thead><tr><th>Nome</th><th>Tópico</th><th>Visto</th><th></th></tr></thead>
+  <tbody>
+  {% for d in ignored %}
+  <tr><td>{{ d.name }}</td><td>{{ d.topic }}</td><td>{{ d.last_seen|dt }}</td>
+    <td class="num"><form method="post" action="{{ url_for('restore_device', device_id=d.id) }}" style="display:inline">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="link">Restaurar</button></form>
+      &nbsp;<form method="post" action="{{ url_for('delete_device', device_id=d.id) }}" style="display:inline" onsubmit="return confirm('Apagar {{ d.name }} com o histórico?')">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><button class="link danger">Apagar</button></form></td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+{% endif %}
+{% endblock %}
+{% block scripts %}<script>MyHome.deviceList(document.getElementById("list"), document.getElementById("search")).catch(e => MyHome.toast(e.message));</script>{% endblock %}
