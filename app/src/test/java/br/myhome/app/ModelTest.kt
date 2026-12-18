@@ -71,6 +71,15 @@ class ModelTest {
         assertEquals(23.5, br.myhome.app.ui.propValue(23.5))
     }
 
+    @Test fun smartThingsLightIsALightTile() {
+        val json = JSONObject(ac).put("source", "smartthings").put("icon", "lightbulb").put("status", "Acesa · 60%")
+        json.put("relays", org.json.JSONArray().put(JSONObject().put("index", 1).put("type", "light").put("name", "Luz").put("state", "ON")))
+        val e = entities(Json.device(json)).single()
+        assertEquals("light", e.kind)
+        assertEquals("Acesa · 60%", e.state)
+        assertTrue(e.on)
+    }
+
     @Test fun parsesDevice() {
         val d = Json.device(JSONObject(lamp))
         assertEquals(3, d.id)

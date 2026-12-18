@@ -63,7 +63,7 @@
     <button class="primary">Salvar</button>
   </form>
   <div class="stack">
-    {% if dev.source != "thinq" %}
+    {% if dev.source not in ("thinq", "smartthings") %}
     <div class="card">
       <h3>{{ icon('console', 20) }}Console</h3>
       <p class="muted">Envia qualquer comando do Tasmota (ex.: <code class="cmd">Status 0</code>, <code class="cmd">TelePeriod 60</code>, <code class="cmd">SetOption19 0</code>). As respostas aparecem abaixo.</p>

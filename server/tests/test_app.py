@@ -471,7 +471,7 @@ def test_thinq_parse_profile():
 
 def test_thinq_settings_and_devices(lgapp, lgfake, sent):
     hub = lgapp.extensions["myhome_hub"]
-    hub.THINQ_AFTER_CONTROL = 3600  # sem releitura automática no teste
+    hub.CLOUD_AFTER_CONTROL = 3600  # sem releitura automática no teste
     client = lgapp.test_client()
     login(client)
     r = client.post("/configuracoes/lg", data={"csrf": csrf(client, "/configuracoes"), "token": "tok-1234567890",
@@ -543,3 +543,254 @@ def test_thinq_bad_token(lgapp):
     r = client.post("/configuracoes/lg", data={"csrf": csrf(client, "/configuracoes"), "token": "tok-errado-123",
                                                "country": "BR"}, follow_redirects=True)
     assert "token inválido ou expirado" in r.get_data(as_text=True)
+
+
+# ---------------------------------------------------------------------- SmartThings
+
+ST_DEVICES = [
+    {"deviceId": "lamp-1", "label": "Luz do quarto", "name": "c2c-rgbw", "ocf": {},
+     "components": [{"id": "main", "capabilities": [{"id": "switch"}, {"id": "switchLevel"}, {"id": "colorTemperature"},
+                                                    {"id": "healthCheck"}],
+                     "categories": [{"name": "Light", "categoryType": "manufacturer"}]}]},
+    {"deviceId": "wm-1", "label": "Lavadora", "ocf": {"modelNumber": "WW11T"},
+     "components": [{"id": "main", "capabilities": [{"id": "switch"}, {"id": "washerOperatingState"},
+                                                    {"id": "powerConsumptionReport"}],
+                     "categories": [{"name": "Washer"}]}]},
+    {"deviceId": "door-1", "label": "Porta da sala",
+     "components": [{"id": "main", "capabilities": [{"id": "contactSensor"}, {"id": "temperatureMeasurement"},
+                                                    {"id": "battery"}],
+                     "categories": [{"name": "ContactSensor"}]}]},
+    {"deviceId": "fridge-1", "label": "Geladeira",
+     "components": [{"id": "main", "capabilities": [{"id": "contactSensor"}], "categories": [{"name": "Refrigerator"}]},
+                    {"id": "cooler", "capabilities": [{"id": "temperatureMeasurement"}, {"id": "thermostatCoolingSetpoint"}]},
+                    {"id": "freezer", "capabilities": [{"id": "temperatureMeasurement"}]}]},
+    {"deviceId": "ac-1", "label": "Ar da sala",
+     "components": [{"id": "main", "capabilities": [{"id": "switch"}, {"id": "airConditionerMode"},
+                                                    {"id": "thermostatCoolingSetpoint"}, {"id": "temperatureMeasurement"}],
+                     "categories": [{"name": "AirConditioner"}]}]},
+]
+
+
+def _in_minutes(n):
+    from datetime import timedelta, timezone
+    return (datetime.now(timezone.utc) + timedelta(minutes=n, seconds=20)).isoformat().replace("+00:00", "Z")
+
+
+def _v(value, unit=None):
+    return {"value": value, **({"unit": unit} if unit else {})}
+
+
+class FakeST:
+    def __init__(self):
+        self.calls = []
+        self.commands = []
+        self.code_ok = "codigo-bom"
+        self.refresh_n = 0
+        self.access = "acc-0"
+        self.refresh_token = "ref-0"
+        self.offline = set()
+        self.status = {
+            "lamp-1": {"main": {"switch": {"switch": _v("off")}, "switchLevel": {"level": _v(60, "%")},
+                                "colorTemperature": {"colorTemperature": _v(2700, "K")}}},
+            "wm-1": {"main": {"switch": {"switch": _v("on")},
+                              "washerOperatingState": {"machineState": _v("run"), "washerJobState": _v("wash"),
+                                                       "completionTime": _v(_in_minutes(35))},
+                              "powerConsumptionReport": {"powerConsumption": _v({"energy": 152300, "power": 300})}}},
+            "door-1": {"main": {"contactSensor": {"contact": _v("closed")},
+                                "temperatureMeasurement": {"temperature": _v(24.5, "C")}, "battery": {"battery": _v(87, "%")}}},
+            "fridge-1": {"main": {"contactSensor": {"contact": _v("closed")}},
+                         "cooler": {"temperatureMeasurement": {"temperature": _v(4, "C")},
+                                    "thermostatCoolingSetpoint": {"coolingSetpoint": _v(3, "C")}},
+                         "freezer": {"temperatureMeasurement": {"temperature": _v(-18, "C")}}},
+            "ac-1": {"main": {"switch": {"switch": _v("on")},
+                              "airConditionerMode": {"airConditionerMode": _v("cool"),
+                                                     "supportedAcModes": _v(["cool", "dry", "wind", "auto"])},
+                              "thermostatCoolingSetpoint": {"coolingSetpoint": _v(23, "C"),
+                                                            "coolingSetpointRange": _v({"minimum": 16, "maximum": 30, "step": 1}, "C")},
+                              "temperatureMeasurement": {"temperature": _v(26, "C")}}},
+        }
+
+    def __call__(self, method, url, headers, body):
+        self.calls.append((method, url))
+        if url == "https://auth-global.api.smartthings.com/oauth/token":
+            assert headers["Authorization"] == "Basic " + __import__("base64").b64encode(b"cid-12345678:segredo-app").decode()
+            form = dict(__import__("urllib.parse").parse.parse_qsl(body.decode()))
+            if form["grant_type"] == "authorization_code":
+                if form["code"] != self.code_ok:
+                    return 400, b'{"error": "invalid_grant"}'
+                assert form["redirect_uri"].endswith("/configuracoes/smartthings/retorno")
+            elif form["grant_type"] == "refresh_token":
+                if form["refresh_token"] != self.refresh_token:
+                    return 401, b'{"error": "invalid_grant"}'
+                self.refresh_n += 1
+            self.access, self.refresh_token = f"acc-{len(self.calls)}", f"ref-{len(self.calls)}"
+            return 200, json.dumps({"access_token": self.access, "refresh_token": self.refresh_token,
+                                    "expires_in": 86399}).encode()
+        assert url.startswith("https://api.smartthings.com/v1/")
+        if headers["Authorization"] != f"Bearer {self.access}":
+            return 401, b'{"error": {"code": "UnauthorizedError", "message": "Unauthorized"}}'
+        path = url.split("/v1/", 1)[1]
+        if path == "devices":
+            return 200, json.dumps({"items": ST_DEVICES[:3], "_links": {"next": {"href": "https://api.smartthings.com/v1/devices?page=1"}}}).encode()
+        if path == "devices?page=1":
+            return 200, json.dumps({"items": ST_DEVICES[3:], "_links": {}}).encode()
+        parts = path.split("/")
+        dev_id = parts[1]
+        if parts[-1] == "status":
+            return 200, json.dumps({"components": self.status[dev_id]}).encode()
+        if parts[-1] == "health":
+            return 200, json.dumps({"deviceId": dev_id, "state": "OFFLINE" if dev_id in self.offline else "ONLINE"}).encode()
+        if parts[-1] == "commands" and method == "POST":
+            cmds = json.loads(body)["commands"]
+            self.commands.append((dev_id, cmds))
+            for c in cmds:
+                comp = self.status[dev_id][c["component"]]
+                if c["command"] in ("on", "off"):
+                    comp["switch"]["switch"] = _v(c["command"])
+                elif c["command"] == "setLevel":
+                    comp["switchLevel"]["level"] = _v(c["arguments"][0], "%")
+            return 200, b'{"results": [{"status": "ACCEPTED"}]}'
+        return 404, b'{"error": {"message": "not found"}}'
+
+
+@pytest.fixture
+def stfake():
+    return FakeST()
+
+
+@pytest.fixture
+def stapp(tmp_path, sent, stfake):
+    return create_app({"DATABASE": str(tmp_path / "st.db"), "INITIAL_USER": "ana", "INITIAL_PASSWORD": "segredo123",
+                       "TIMEZONE": "America/Sao_Paulo", "START_HUB": False, "ST_HTTP": stfake,
+                       "MQTT_PUBLISH": lambda topic, payload: sent.append((topic, payload))})
+
+
+def test_smartthings_parse():
+    from myhome import smartthings as stc
+    status = {"components": FakeST().status["fridge-1"]}
+    specs = {s["id"]: s for s in stc.parse_device(ST_DEVICES[3], status)}
+    assert specs["cooler.temperatureMeasurement.temperature"]["name"] == "Temperatura (Refrigerador)"
+    assert specs["cooler.thermostatCoolingSetpoint.coolingSetpoint"]["type"] == "number"  # sem faixa: número livre
+    stc.check_value(specs["cooler.thermostatCoolingSetpoint.coolingSetpoint"], 3)
+    assert specs["main.contactSensor.contact"]["log"]
+    values = stc.parse_status(status, list(specs.values()))
+    assert values["freezer.temperatureMeasurement.temperature"] == -18
+    assert stc.format_value(specs["main.contactSensor.contact"], "open") == "Aberto"
+    ac = stc.parse_device(ST_DEVICES[4], {"components": FakeST().status["ac-1"]})
+    mode = next(s for s in ac if s["attribute"] == "airConditionerMode")
+    assert mode["options"] == ["cool", "dry", "wind", "auto"] and stc.format_value(mode, "dry") == "Desumidificar"
+    assert stc.commands(mode, "dry") == [{"component": "main", "capability": "airConditionerMode",
+                                          "command": "setAirConditionerMode", "arguments": ["dry"]}]
+    sw = stc.power_spec(ac)
+    assert stc.commands(sw, "on")[0]["command"] == "on" and stc.commands(sw, "on")[0]["arguments"] == []
+    wm = stc.parse_device(ST_DEVICES[1], {})
+    st = {"components": {"main": {"washerOperatingState": {"machineState": _v("run"),
+                                                           "completionTime": _v("2026-12-18T10:35:00Z")}}}}
+    vals = stc.parse_status(st, wm, now=datetime(2026, 12, 18, 10, 0, tzinfo=ZoneInfo("UTC")))
+    assert vals["main.washerOperatingState.remaining"] == 35
+    assert stc.code_from_input("https://httpbin.org/get?code=abc&state=xyz") == ("abc", "xyz")
+    assert stc.code_from_input(" abc ") == ("abc", None)
+    with pytest.raises(ValueError):
+        stc.check_value(mode, "heat")
+
+
+def test_smartthings_oauth_and_devices(stapp, stfake):
+    hub = stapp.extensions["myhome_hub"]
+    hub.CLOUD_AFTER_CONTROL = 3600
+    client = stapp.test_client()
+    login(client)
+    token = csrf(client, "/configuracoes")
+    r = client.post("/configuracoes/smartthings", data={"csrf": token, "client_id": "cid-12345678",
+                                                        "client_secret": "segredo-app", "redirect_uri": ""})
+    assert r.status_code == 302
+    loc = r.headers["Location"]
+    assert loc.startswith("https://api.smartthings.com/oauth/authorize?") and "client_id=cid-12345678" in loc
+    state = re.search(r"state=([^&]+)", loc).group(1)
+
+    # estado errado não entra
+    r = client.get(f"/configuracoes/smartthings/retorno?code=codigo-bom&state=outro", follow_redirects=True)
+    assert "não confere" in r.get_data(as_text=True) and not hub.st_ready()
+
+    # de novo, agora com o retorno certo
+    loc = client.post("/configuracoes/smartthings", data={"csrf": token, "client_id": "cid-12345678",
+                                                          "client_secret": "", "redirect_uri": ""}).headers["Location"]
+    state = re.search(r"state=([^&]+)", loc).group(1)
+    r = client.get(f"/configuracoes/smartthings/retorno?code=codigo-bom&state={state}", follow_redirects=True)
+    html = r.get_data(as_text=True)
+    assert "SmartThings conectado: 5 aparelhos encontrados." in html
+    assert "segredo-app" not in html and stfake.access not in html
+
+    key = api_key(client)
+    devs = {d["name"]: d for d in client.get("/api/devices", headers=key).get_json()["devices"]}
+    lamp, wm, door, fridge, ac = (devs[n] for n in ("Luz do quarto", "Lavadora", "Porta da sala", "Geladeira", "Ar da sala"))
+    assert lamp["source"] == "smartthings" and lamp["icon"] == "lightbulb"
+    assert lamp["relays"] == [{"index": 1, "type": "light", "name": "Luz do quarto", "state": "OFF"}]
+    assert lamp["status"] == "Apagada"
+    assert wm["status"] == "Ligado · Lavando · 35 min"
+    assert {s["name"]: s["value"] for s in wm["sensors"]}["Energia total"] == 152.3
+    assert door["status"] == "Fechado · 24,5°C" and door["relays"] == []
+    assert {s["name"] for s in fridge["sensors"]} == {"Temperatura (Refrigerador)", "Temperatura (Freezer)"}
+    props = {p["id"]: p for p in ac["properties"]}
+    assert {"value": "dry", "label": "Desumidificar"} in props["main.airConditionerMode.airConditionerMode"]["options"]
+    sp = props["main.thermostatCoolingSetpoint.coolingSetpoint"]
+    assert (sp["type"], sp["min"], sp["max"], sp["step"]) == ("range", 16, 30, 1)
+    assert client.post(f"/api/devices/{ac['id']}/property", json={"id": sp["id"], "value": 35}, headers=key).status_code == 400
+    assert client.post(f"/api/devices/{ac['id']}/property", json={"id": sp["id"], "value": 21}, headers=key).status_code == 200
+    assert stfake.commands[-1] == ("ac-1", [{"component": "main", "capability": "thermostatCoolingSetpoint",
+                                             "command": "setCoolingSetpoint", "arguments": [21]}])
+
+    # ligar pelo caminho dos cartões e mudar o brilho
+    assert client.post(f"/api/devices/{lamp['id']}/power", json={"state": "ON"}, headers=key).status_code == 200
+    assert stfake.commands[-1] == ("lamp-1", [{"component": "main", "capability": "switch", "command": "on", "arguments": []}])
+    r = client.post(f"/api/devices/{lamp['id']}/property", json={"id": "main.switchLevel.level", "value": 35}, headers=key)
+    assert r.status_code == 200 and stfake.commands[-1][1][0]["arguments"] == [35]
+    assert client.post(f"/api/devices/{lamp['id']}/property", json={"id": "main.switchLevel.level", "value": 150},
+                       headers=key).status_code == 400
+    hub.st_poll(lamp["id"])
+    d = client.get(f"/api/devices/{lamp['id']}", headers=key).get_json()
+    assert d["status"] == "Acesa · 35%"
+    texts = [e["text"] for e in client.get("/api/logbook", headers=key).get_json()["entries"]]
+    assert "Luz do quarto ligou (por ana)" in texts
+
+    # porta abriu: diário; sensor fora do ar: offline
+    stfake.status["door-1"]["main"]["contactSensor"]["contact"] = _v("open")
+    stfake.offline.add("wm-1")
+    assert hub.st_sync()
+    texts = [e["text"] for e in client.get("/api/logbook", headers=key).get_json()["entries"]]
+    assert "Porta da sala: Porta → Aberto" in texts
+    assert not client.get(f"/api/devices/{wm['id']}", headers=key).get_json()["online"]
+
+    # o acesso vence em 24 h: o MyHome renova sozinho e grava o refresh token novo
+    hub.st_cfg["expires_at"] = 0
+    assert hub.st_sync() and stfake.refresh_n == 1
+    from myhome.app import load_smartthings
+    from myhome import db as dbm
+    with dbm.connect(stapp.config["DATABASE"]) as conn:
+        assert load_smartthings(conn)["refresh_token"] == stfake.refresh_token
+
+    # páginas abrem
+    assert client.get(f"/dispositivos/{ac['id']}").status_code == 200
+    assert client.get("/").status_code == 200
+    assert "Conectado" in client.get("/configuracoes").get_data(as_text=True)
+
+    # desligar
+    client.post("/configuracoes/smartthings", data={"csrf": csrf(client, "/configuracoes"), "remove": "1"})
+    assert not hub.st_ready() and hub.st_cfg["client_secret"] == ""
+
+
+def test_smartthings_pasted_code(stapp, stfake):
+    hub = stapp.extensions["myhome_hub"]
+    client = stapp.test_client()
+    login(client)
+    token = csrf(client, "/configuracoes")
+    loc = client.post("/configuracoes/smartthings", data={
+        "csrf": token, "client_id": "cid-12345678", "client_secret": "segredo-app",
+        "redirect_uri": "https://httpbin.org/get"}).headers["Location"]
+    assert "redirect_uri=https%3A%2F%2Fhttpbin.org%2Fget" in loc
+    state = re.search(r"state=([^&]+)", loc).group(1)
+    hub.st_cfg["redirect_uri"] = "x/configuracoes/smartthings/retorno"  # o fake confere o final do endereço
+    r = client.post("/configuracoes/smartthings/codigo", data={"csrf": token, "code": "codigo-ruim"}, follow_redirects=True)
+    assert "A Samsung recusou o login" in r.get_data(as_text=True)
+    r = client.post("/configuracoes/smartthings/codigo", data={
+        "csrf": token, "code": f"https://httpbin.org/get?code=codigo-bom&state={state}"}, follow_redirects=True)
+    assert "SmartThings conectado" in r.get_data(as_text=True)

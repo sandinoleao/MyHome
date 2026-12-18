@@ -17,6 +17,17 @@ import androidx.compose.material.icons.filled.LocalLaundryService
 import androidx.compose.material.icons.filled.Microwave
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Toys
+import androidx.compose.material.icons.filled.Battery5Bar
+import androidx.compose.material.icons.filled.DirectionsRun
+import androidx.compose.material.icons.filled.DoorFront
+import androidx.compose.material.icons.filled.Garage
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Speaker
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Whatshot
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Lightbulb
@@ -134,6 +145,18 @@ fun iconFor(name: String): ImageVector = when (name) {
     "water-boiler" -> Icons.Filled.Whatshot
     "hanger" -> Icons.Filled.Checkroom
     "timer" -> Icons.Filled.Timer
+    "television" -> Icons.Filled.Tv
+    "lock" -> Icons.Filled.Lock
+    "door" -> Icons.Filled.DoorFront
+    "motion" -> Icons.Filled.DirectionsRun
+    "smoke" -> Icons.Filled.LocalFireDepartment
+    "speaker" -> Icons.Filled.Speaker
+    "garage" -> Icons.Filled.Garage
+    "valve" -> Icons.Filled.WaterDrop
+    "cctv" -> Icons.Filled.Videocam
+    "battery" -> Icons.Filled.Battery5Bar
+    "account" -> Icons.Filled.Person
+    "smartthings" -> Icons.Filled.Hub
     else -> Icons.Filled.Speed
 }
 

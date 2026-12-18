@@ -48,6 +48,41 @@
     <p class="muted">Gere o token em <a href="https://connect-pat.lgthinq.com" target="_blank" rel="noopener">connect-pat.lgthinq.com</a> com a conta do app LG ThinQ: <b>Add new token</b>, marque todas as permissões e copie. Os aparelhos aparecem em Dispositivos e são lidos a cada 2 minutos.</p>
   </div>
   <div class="card">
+    <h3>{{ icon('smartthings', 20) }}Samsung SmartThings</h3>
+    {% set st_devs = hub.st_devices() %}
+    {% set st_return = hub.st_cfg.redirect_uri or (request.host_url.rstrip('/') + url_for('smartthings_return')) %}
+    <dl class="kv">
+      <dt>Estado</dt><dd>{% if not hub.st_ready() %}<span class="dot"></span> {{ 'Falta entrar com a Samsung' if hub.st_cfg.client_id else 'Não configurado' }}{% elif hub.st_error %}<span class="dot off"></span> {{ hub.st_error }}{% elif hub.st_synced %}<span class="dot on"></span> Conectado{% else %}<span class="dot"></span> Conectando…{% endif %}</dd>
+      {% if hub.st_ready() %}
+      <dt>Aparelhos</dt><dd>{{ st_devs|length }}</dd>
+      <dt>Última leitura</dt><dd>{{ hub.st_synced|dt if hub.st_synced else "—" }}</dd>
+      {% endif %}
+    </dl>
+    <form method="post" action="{{ url_for('save_smartthings') }}" class="form wide" autocomplete="off" style="margin-top:12px">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <div class="row-fields">
+        <label>Client ID<input name="client_id" value="{{ hub.st_cfg.client_id }}" required spellcheck="false" maxlength="100"></label>
+        <label>Client Secret<input name="client_secret" type="password" value="" placeholder="{{ 'mantido' if hub.st_cfg.client_secret else 'cole aqui' }}" autocomplete="new-password" spellcheck="false" maxlength="200"></label>
+      </div>
+      <label>Endereço de retorno (Redirect URI)<input name="redirect_uri" value="{{ st_return }}" spellcheck="false" maxlength="500"></label>
+      <div><button class="primary">Salvar e entrar com a Samsung</button></div>
+    </form>
+    {% if hub.st_cfg.client_id %}
+    <form method="post" action="{{ url_for('smartthings_code') }}" class="form wide" autocomplete="off" style="margin-top:12px">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <label>Não voltou sozinho? Cole o endereço final do login<input name="code" placeholder="https://…?code=…&amp;state=…" spellcheck="false" maxlength="2000" required></label>
+      <div><button>Concluir login</button></div>
+    </form>
+    {% endif %}
+    {% if hub.st_cfg.client_id %}
+    <form method="post" action="{{ url_for('save_smartthings') }}" onsubmit="return confirm('Desligar o SmartThings?')" style="margin-top:8px">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="remove" value="1">
+      <button class="link danger">Desligar o SmartThings</button>
+    </form>
+    {% endif %}
+    <p class="muted">Crie um app OAuth na sua conta com o <a href="https://developer.smartthings.com/docs/sdks/cli" target="_blank" rel="noopener">SmartThings CLI</a> (<code class="cmd">smartthings apps:create</code>, tipo <b>OAuth-In App</b>, escopos <code class="cmd">r:devices:*</code> e <code class="cmd">x:devices:*</code>) com o endereço de retorno acima, e cole aqui o Client ID e o Client Secret. Veja o passo a passo no README. Os aparelhos são lidos a cada 90 segundos.</p>
+  </div>
+  <div class="card">
     <h3>{{ icon('console', 20) }}Configurar um Tasmota</h3>
     <p class="muted">No console do Tasmota (página do aparelho › Tools › Console), envie:</p>
     <p><code class="cmd">Backlog MqttHost {{ hub.cfg.host or "IP-DO-BROKER" }}; MqttPort {{ hub.cfg.port }}; SetOption19 0</code></p>

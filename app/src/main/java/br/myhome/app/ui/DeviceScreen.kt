@@ -145,7 +145,7 @@ private fun StatusLine(d: Device) {
         val parts = listOfNotNull(
             if (d.online) "Online" else "Offline · visto ${ago(d.lastSeen)}",
             d.room.takeIf { it.isNotBlank() },
-            when (d.source) { "http" -> "HTTP"; "thinq" -> "LG ThinQ"; else -> "MQTT" },
+            when (d.source) { "http" -> "HTTP"; "thinq" -> "LG ThinQ"; "smartthings" -> "SmartThings"; else -> "MQTT" },
         )
         Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -169,8 +169,8 @@ private fun Controls(d: Device, send: ((MyHomeClient) -> Unit) -> Unit) {
         for (r in d.relays) {
             val light = d.relayIsLight(r)
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                val lg = d.source == "thinq"
-                val color = entityColor(if (lg) "appliance" else if (light) "light" else "switch", r.on, d.online, muted)
+                val lg = d.kind == "appliance"
+                val color = entityColor(if (light) "light" else if (lg) "appliance" else "switch", r.on, d.online, muted)
                 Icon(iconFor(if (lg) d.icon else if (light) "lightbulb" else "plug"), null, tint = color)
                 Spacer(Modifier.width(12.dp))
                 Text(r.name, Modifier.weight(1f))
@@ -346,7 +346,7 @@ fun hexToHue(hex: String): Float? {
 
 @Composable
 private fun Sensors(d: Device) {
-    Section(if (d.source == "thinq") "Estado" else "Medidas") {
+    Section(if (d.kind == "appliance") "Estado" else "Medidas") {
         d.sensors.forEachIndexed { i, s ->
             if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -422,7 +422,7 @@ private fun HistoryCard(app: MyHomeApp, d: Device) {
 @Composable
 private fun Info(d: Device) {
     val rows = listOfNotNull(
-        "Tipo" to d.typeName, "Modelo" to d.model, "Firmware" to d.firmware, if (d.source == "thinq") null else "Tópico" to d.topic, "IP" to d.ip, "MAC" to d.mac,
+        "Tipo" to d.typeName, "Modelo" to d.model, "Firmware" to d.firmware, if (d.kind == "appliance") null else "Tópico" to d.topic, "IP" to d.ip, "MAC" to d.mac,
         "Nome de rede" to d.hostname,
         d.wifi?.let { w -> "Wi-Fi" to listOfNotNull(w.ssid.ifBlank { null }, w.signal?.let { "$it dBm" }, w.rssi?.let { "$it%" }).joinToString(" · ") },
         "Ligado há" to formatUptime(d.uptime),

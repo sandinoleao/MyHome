@@ -11,7 +11,10 @@ function h(tag, attrs, ...children) {
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v === null || v === undefined || v === false) continue;
     if (k === "class") el.className = v;
-    else if (k === "style" && typeof v === "object") Object.assign(el.style, v);
+    else if (k === "style" && typeof v === "object") {
+      // variáveis CSS (--c) só entram por setProperty
+      for (const [sk, sv] of Object.entries(v)) sk.startsWith("--") ? el.style.setProperty(sk, sv) : (el.style[sk] = sv);
+    }
     else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2), v);
     else if (k === "html") el.innerHTML = v;
     else el.setAttribute(k, v === true ? "" : v);
@@ -139,10 +142,10 @@ function relayIsLight(dev, r) {
 function entities(dev) {
   const out = [];
   if (dev.kind === "appliance") {
-    // Aparelho LG: um cartão só, com o resumo (e liga/desliga, quando o aparelho permite)
+    // Aparelho de nuvem (LG, SmartThings): um cartão só, com o resumo (e liga/desliga, quando o aparelho permite)
     const r = dev.relays[0];
     const on = r ? r.state === "ON" : !["—", "Desligado", "Em espera", "Fim"].includes((dev.status || "").split(" · ")[0]);
-    out.push({id: `${dev.id}-a`, dev, kind: "appliance", icon: dev.icon || "appliance", name: dev.name,
+    out.push({id: `${dev.id}-a`, dev, kind: r && r.type === "light" ? "light" : "appliance", icon: dev.icon || "appliance", name: dev.name,
               state: dev.status || "—", on, relay: r ? r.index : undefined});
     return out;
   }
@@ -427,7 +430,7 @@ async function devicePage(id, els) {
       sw.checked = r.state === "ON";
       sw.addEventListener("change", () => sendPower(dev, r.index, sw.checked ? "ON" : "OFF"));
       ctrl.append(h("div", {class: `ctrl-row${r.state === "ON" ? " on" : ""}`, style: {"--c": light ? "var(--light-on)" : "var(--switch-on)"}},
-        ic(dev.kind === "appliance" ? (dev.icon || "appliance") : light ? "lightbulb" : "plug"),
+        ic(dev.kind === "appliance" ? (dev.icon || (light ? "lightbulb" : "appliance")) : light ? "lightbulb" : "plug"),
         h("div", {class: "grow"}, h("div", {}, r.name), h("div", {class: "muted"}, r.state === "ON" ? (light ? "Acesa" : "Ligado") : r.state === "OFF" ? (light ? "Apagada" : "Desligado") : "—")),
         h("label", {class: "toggle"}, sw)));
     }
@@ -491,12 +494,13 @@ async function devicePage(id, els) {
       h("div", {class: "value"}, fmtSensor(s)))));
 
     // Informações
-    const kv = dev.source === "thinq" ? [
+    const kv = dev.source === "thinq" || dev.source === "smartthings" ? [
       ["Estado", dev.online ? "Online" : "Offline"],
       ["Tipo", dev.type_name || "—"],
       ["Modelo", dev.model || "—"],
       ["Última leitura", `${fmtDate(dev.last_seen)} (${ago(dev.last_seen)})`],
-      ["Conexão", "LG ThinQ (nuvem da LG, leitura a cada 2 minutos)"],
+      ["Conexão", dev.source === "thinq" ? "LG ThinQ (nuvem da LG, leitura a cada 2 minutos)"
+        : "SmartThings (nuvem da Samsung, leitura a cada 90 segundos)"],
     ] : [
       ["Estado", dev.online ? "Online" : "Offline"],
       ["Visto por último", `${fmtDate(dev.last_seen)} (${ago(dev.last_seen)})`],

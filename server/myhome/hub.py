@@ -14,6 +14,8 @@ from datetime import datetime, timedelta, timezone
 
 from . import db
 from . import tasmota as tm
+from . import cloud
+from . import smartthings as stc
 from . import thinq as lg
 
 ONLINE_PAYLOADS = ("online",)
@@ -25,7 +27,8 @@ def now_iso() -> str:
 
 class Hub:
     def __init__(self, db_path: str, mqtt: dict | None = None, history_days: int = 365,
-                 publish=None, http_get=None, thinq: dict | None = None, thinq_http=None):
+                 publish=None, http_get=None, thinq: dict | None = None, thinq_http=None,
+                 smartthings: dict | None = None, st_http=None):
         """mqtt: {"host", "port", "user", "password", "client_id", "discovery_prefix", "group_topic"}.
 
         publish(topic, payload) e http_get(url) substituem o MQTT e o HTTP reais (testes).
@@ -57,6 +60,16 @@ class Hub:
         self._thinq_wake = threading.Event()
         self._thinq_list_at = 0.0
         self._thinq_backoff_until = 0.0
+        # SmartThings: app OAuth e tokens (ver st_api); st_http substitui a rede nos testes
+        self.st_cfg = {"client_id": "", "client_secret": "", "redirect_uri": "", "access_token": "",
+                       "refresh_token": "", "expires_at": 0, **(smartthings or {})}
+        self._st_http = st_http
+        self.st_error = ""
+        self.st_synced = ""
+        self._st_wake = threading.Event()
+        self._st_token_lock = threading.Lock()
+        self._st_list_at = 0.0
+        self._st_backoff_until = 0.0
         self.load()
 
     # ------------------------------------------------------------------ carga e gravação
@@ -417,8 +430,8 @@ class Hub:
         return f"{self.display_name(dev)} {idx}"
 
     def public(self, dev: dict) -> dict:
-        if dev["source"] == "thinq":
-            return self._thinq_public(dev)
+        if dev["source"] in CLOUD:
+            return self._cloud_public(dev)
         info, st = dev["info"], dev["state"]
         power = st.get("power", {})
         relays = [{"index": r["index"], "type": r["type"], "name": self.relay_name(dev, r["index"]),
@@ -486,8 +499,8 @@ class Hub:
             dev = self.devices.get(device_id)
             if not dev or dev["ignored"]:
                 return False, "aparelho não encontrado"
-            if dev["source"] == "thinq":  # marca quem mandou só se o comando chegar à LG
-                return self._thinq_power_command(dev, command, value, who)
+            if dev["source"] in CLOUD:  # marca quem mandou só se o comando chegar à nuvem
+                return self._cloud_power_command(dev, command, value, who)
             if who:
                 self.pending[device_id] = (who, time.time())
             if dev["source"] == "http":
@@ -590,10 +603,14 @@ class Hub:
         threading.Thread(target=self._thinq_loop, name="myhome-thinq", daemon=True).start()
         if self.thinq_cfg["token"]:
             self._thinq_wake.set()
+        threading.Thread(target=self._st_loop, name="myhome-smartthings", daemon=True).start()
+        if self.st_ready():
+            self._st_wake.set()
 
     def stop(self) -> None:
         self._stop.set()
         self._thinq_wake.set()
+        self._st_wake.set()
         self._stop_mqtt()
 
     def _stop_mqtt(self) -> None:
@@ -685,11 +702,257 @@ class Hub:
                 return
 
 
+    # ------------------------------------------------------------------ aparelhos de nuvem (LG ThinQ e SmartThings)
+
+    CLOUD_AFTER_CONTROL = 3  # segundos para reler o estado depois de um comando
+
+    def cloud_devices(self, source: str) -> list[dict]:
+        with self.lock:
+            return [d for d in self.devices.values() if d["source"] == source]
+
+    def _cloud_load(self, source: str, topic: str, found_text: str, info: dict, specs: list[dict],
+                    relay_type: str = "relay") -> int:
+        """Cria ou atualiza o aparelho de nuvem com o tópico interno topic. Devolve o id."""
+        mod = CLOUD[source]["mod"]
+        with self.lock:
+            dev = self.devices.get(self.by_topic.get(topic, -1))
+            if dev is None:
+                dev = self._create(topic, source)
+                self.log(dev["id"], found_text)
+            dev["info"].update(info, removed=False)
+            if specs or "specs" not in dev["info"]:
+                dev["info"]["specs"] = specs
+            power = mod.power_spec(dev["info"]["specs"])
+            dev["info"]["relays"] = [{"index": 1, "type": relay_type, "name": ""}] if power else []
+            self._save(dev)
+            self._emit_device(dev)
+            return dev["id"]
+
+    def _cloud_mark_removed(self, source: str, id_key: str, seen: set) -> None:
+        """Aparelhos que saíram da conta ficam offline (o administrador pode apagar)."""
+        with self.lock:
+            for dev in self.cloud_devices(source):
+                if dev["info"].get(id_key) not in seen and not dev["info"].get("removed"):
+                    dev["info"]["removed"] = True
+                    self._set_online(dev, False)
+                    self._save(dev)
+                    self._emit_device(dev)
+
+    def _cloud_offline(self, device_id: int) -> None:
+        with self.lock:
+            dev = self.devices.get(device_id)
+            if dev and self._set_online(dev, False):
+                self._save(dev)
+                self._emit_device(dev)
+
+    def _cloud_apply(self, device_id: int, values: dict) -> None:
+        """Grava os valores lidos da nuvem: liga/desliga, diário e histórico."""
+        with self.lock:
+            dev = self.devices.get(device_id)
+            if not dev or dev["source"] not in CLOUD:
+                return
+            c = CLOUD[dev["source"]]
+            mod = c["mod"]
+            specs = dev["info"].get("specs") or []
+            st = dev["state"]
+            old = st.get(c["key"]) or {}
+            changed = self._set_online(dev, True)
+            by_id = {s["id"]: s for s in specs}
+            history = {}
+            power = mod.power_spec(specs)
+            first = not old
+            for pid, value in values.items():
+                if old.get(pid) == value:
+                    continue
+                changed = True
+                spec = by_id.get(pid)
+                if spec is None:
+                    continue
+                if power and pid == power["id"] and value in (mod.POWER_ON, mod.POWER_OFF):
+                    on = value == mod.POWER_ON
+                    st.setdefault("power", {})["1"] = "ON" if on else "OFF"
+                    history["POWER1"] = 1.0 if on else 0.0
+                    if not first:
+                        self.log(dev["id"], f"{self.display_name(dev)} {'ligou' if on else 'desligou'}{self._who(dev['id'])}")
+                elif not first and spec["type"] in ("enum", "boolean") and (spec.get("log") or spec["key"] in mod.LOG_KEYS):
+                    self.log(dev["id"], f"{self.display_name(dev)}: {spec['name']} → {mod.format_value(spec, value)}"
+                                        f"{self._who(dev['id'])}")
+                if mod.is_numeric(spec, value) and spec["readable"] and not spec["writable"]:
+                    history[pid] = float(value)
+            st[c["key"]] = values
+            # números também vão para o histórico a cada 10 minutos, mesmo sem mudar
+            last = st.get("history_at", "")
+            if last < (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat():
+                history.update({pid: float(v) for pid, v in values.items()
+                                if pid in by_id and mod.is_numeric(by_id[pid], v) and not by_id[pid]["writable"]})
+                st["history_at"] = now_iso()
+            self._history(dev, history)
+            dev["last_seen"] = now_iso()
+            self._save(dev)
+            if changed:
+                self._emit_device(dev)
+
+    def cloud_spec(self, device_id: int, prop: str) -> dict | None:
+        with self.lock:
+            dev = self.devices.get(device_id)
+            if not dev or dev["source"] not in CLOUD:
+                return None
+            return next((s for s in dev["info"].get("specs") or [] if s["id"] == prop), None)
+
+    def cloud_set(self, device_id: int, prop: str, value, who: str = "") -> tuple[bool, str]:
+        """Muda uma propriedade de um aparelho de nuvem (validada pelo perfil). Devolve (ok, mensagem de erro)."""
+        with self.lock:
+            dev = self.devices.get(device_id)
+            if not dev or dev["ignored"] or dev["source"] not in CLOUD:
+                return False, "aparelho não encontrado"
+            source = dev["source"]
+            spec = next((s for s in dev["info"].get("specs") or [] if s["id"] == prop), None)
+            info = dict(dev["info"])
+        c = CLOUD[source]
+        if spec is None:
+            return False, "propriedade desconhecida"
+        try:
+            value = c["mod"].check_value(spec, value)
+        except ValueError as e:
+            return False, str(e)
+        if source == "thinq":
+            api = self.thinq_api()
+            if api is None:
+                return False, "LG ThinQ não configurado"
+            target, payload = f"thinq/{info.get('thinq_id')}/control", lg.control_payload(spec, value)
+            send = lambda: api.control(info.get("thinq_id"), payload)  # noqa: E731
+        else:
+            try:
+                api = self.st_api()
+            except stc.STError as e:
+                self.st_error = str(e)
+                return False, str(e)
+            except Exception as e:
+                return False, f"sem resposta do SmartThings ({e.__class__.__name__})"
+            if api is None:
+                return False, "SmartThings não configurado"
+            target, payload = f"smartthings/{info.get('st_id')}/commands", stc.commands(spec, value)
+            send = lambda: api.command(info.get("st_id"), payload)  # noqa: E731
+        if who:
+            self.pending[device_id] = (who, time.time())
+        try:
+            send()
+        except (lg.ThinQError, stc.STError) as e:
+            self._cloud_fail(source, e)
+            return False, str(e)
+        except Exception as e:
+            return False, f"sem resposta {c['from']} ({e.__class__.__name__})"
+        self._raw(device_id, target, json.dumps(payload, ensure_ascii=False))
+        # o aparelho leva alguns segundos para mudar: lê o estado de novo logo depois
+        timer = threading.Timer(self.CLOUD_AFTER_CONTROL, self._cloud_refresh_quiet, args=(device_id,))
+        timer.daemon = True
+        timer.start()
+        return True, ""
+
+    def thinq_set(self, device_id: int, prop: str, value, who: str = "") -> tuple[bool, str]:
+        return self.cloud_set(device_id, prop, value, who)
+
+    def cloud_poll(self, device_id: int) -> None:
+        with self.lock:
+            dev = self.devices.get(device_id)
+            source = dev["source"] if dev else ""
+        if source == "thinq":
+            self.thinq_poll(device_id)
+        elif source == "smartthings":
+            self.st_poll(device_id)
+
+    def _cloud_refresh_quiet(self, device_id: int) -> None:
+        try:
+            self.cloud_poll(device_id)
+        except Exception as e:
+            with self.lock:
+                dev = self.devices.get(device_id)
+            if dev and dev["source"] == "smartthings":
+                self.st_error = str(e)
+            else:
+                self.thinq_error = str(e)
+
+    def _cloud_fail(self, source: str, e: Exception) -> None:
+        if source == "thinq":
+            self._thinq_fail(e)
+        else:
+            self._st_fail(e)
+
+    def _cloud_power_command(self, dev: dict, command: str, value: str, who: str) -> tuple[bool, str]:
+        """POWER/POWER1 ON|OFF|TOGGLE (cartões, app e agendamentos) para aparelhos de nuvem. Chamado com o lock."""
+        c = CLOUD[dev["source"]]
+        if command.upper() not in ("POWER", "POWER1"):
+            return False, f"aparelhos {c['brand']} só aceitam ligar e desligar por comando"
+        spec = c["mod"].power_spec(dev["info"].get("specs") or [])
+        if spec is None:
+            return False, f"este aparelho {c['brand']} não liga nem desliga pela API"
+        v = value.upper()
+        if v == "TOGGLE":
+            v = "OFF" if dev["state"].get("power", {}).get("1") == "ON" else "ON"
+        if v not in ("ON", "OFF"):
+            return False, "use ON, OFF ou TOGGLE"
+        device_id = dev["id"]
+        target = c["mod"].POWER_ON if v == "ON" else c["mod"].POWER_OFF
+        self.lock.release()  # a chamada à nuvem pode demorar: não segura o lock
+        try:
+            return self.cloud_set(device_id, spec["id"], target, who)
+        finally:
+            self.lock.acquire()
+
+    def _cloud_public(self, dev: dict) -> dict:
+        c = CLOUD[dev["source"]]
+        mod = c["mod"]
+        info, st = dev["info"], dev["state"]
+        specs = info.get("specs") or []
+        values = st.get(c["key"]) or {}
+        power = mod.power_spec(specs)
+        relays = []
+        relay_type = ((info.get("relays") or [{}])[0]).get("type") or "relay"
+        on = st.get("power", {}).get("1") == "ON"
+        if power:
+            relays = [{"index": 1, "type": relay_type, "name": self.relay_name(dev, 1), "state": st.get("power", {}).get("1")}]
+        sensors, properties = [], []
+        for s in specs:
+            v = values.get(s["id"])
+            if not s["readable"] and not s["writable"]:
+                continue
+            if power and s["id"] == power["id"]:
+                continue
+            if mod.is_numeric(s, v) and not s["writable"]:
+                sensors.append({"key": s["id"], "name": s["name"], "unit": s["unit"], "value": v,
+                                "icon": cloud.sensor_icon(s), "source": ""})
+                continue
+            if s["id"] == "error" and not v:
+                continue
+            if v is None and not s["writable"]:
+                continue
+            p = {"id": s["id"], "name": s["name"], "type": s["type"], "writable": s["writable"], "unit": s["unit"],
+                 "value": v, "text": mod.format_value(s, v)}
+            if s.get("options") is not None:
+                p["options"] = [{"value": o, "label": mod.format_value(s, o)} for o in s["options"]]
+            if s["type"] == "range":
+                p.update(min=s.get("min"), max=s.get("max"), step=s.get("step"))
+            properties.append(p)
+        if dev["source"] == "smartthings":
+            status = stc.status(specs, values, power, on, light=relay_type == "light")
+        else:
+            status = lg.status(specs, values, power, on)
+        room = self.rooms.get(dev["room_id"]) if dev["room_id"] else None
+        return {
+            "id": dev["id"], "topic": dev["topic"], "name": self.display_name(dev),
+            "kind": "appliance", "room_id": dev["room_id"], "room": room["name"] if room else "",
+            "hidden": bool(dev["hidden"]), "online": dev["online"], "last_seen": dev["last_seen"],
+            "source": dev["source"], "ip": "", "mac": "", "model": info.get("model", ""), "firmware": "",
+            "hostname": "", "web_url": "", "relays": relays, "light": None, "shutters": {},
+            "sensors": sensors, "energy": None, "wifi": None, "uptime": "",
+            "icon": info.get("icon", "appliance"), "type_name": info.get("type_name", c["type"]),
+            "status": status, "properties": properties,
+        }
+
     # ------------------------------------------------------------------ LG ThinQ
 
     THINQ_POLL = 120        # segundos entre leituras do estado de cada aparelho
     THINQ_LIST = 30 * 60    # segundos entre atualizações da lista de aparelhos da conta
-    THINQ_AFTER_CONTROL = 3  # segundos para reler o estado depois de um comando
 
     def thinq_api(self) -> lg.ThinQApi | None:
         c = self.thinq_cfg
@@ -705,8 +968,7 @@ class Hub:
         self._thinq_wake.set()
 
     def thinq_devices(self) -> list[dict]:
-        with self.lock:
-            return [d for d in self.devices.values() if d["source"] == "thinq"]
+        return self.cloud_devices("thinq")
 
     def _thinq_fail(self, e: Exception) -> None:
         self.thinq_error = str(e)
@@ -749,29 +1011,12 @@ class Hub:
             except lg.ThinQError:
                 profile = {}
             specs = lg.parse_profile(profile) if profile else []
-            topic = f"thinq-{device_id}"
-            with self.lock:
-                dev = self.devices.get(self.by_topic.get(topic, -1))
-                if dev is None:
-                    dev = self._create(topic, "thinq")
-                    self.log(dev["id"], f"Aparelho LG encontrado: {info_in.get('alias') or dtype}")
-                type_name, icon = lg.DEVICE_TYPES.get(dtype, ("Aparelho LG", "appliance"))
-                dev["info"].update(thinq_id=device_id, thinq_type=dtype, type_name=type_name, icon=icon,
-                                   device_name=info_in.get("alias") or type_name, model=info_in.get("modelName", ""),
-                                   removed=False)
-                if specs or "specs" not in dev["info"]:
-                    dev["info"]["specs"] = specs
-                power = lg.power_spec(dev["info"]["specs"])
-                dev["info"]["relays"] = [{"index": 1, "type": "relay", "name": ""}] if power else []
-                self._save(dev)
-                self._emit_device(dev)
-        with self.lock:  # aparelhos que saíram da conta LG ficam offline (o administrador pode apagar)
-            for dev in self.thinq_devices():
-                if dev["info"].get("thinq_id") not in seen and not dev["info"].get("removed"):
-                    dev["info"]["removed"] = True
-                    self._set_online(dev, False)
-                    self._save(dev)
-                    self._emit_device(dev)
+            type_name, icon = lg.DEVICE_TYPES.get(dtype, ("Aparelho LG", "appliance"))
+            self._cloud_load("thinq", f"thinq-{device_id}", f"Aparelho LG encontrado: {info_in.get('alias') or dtype}",
+                             dict(thinq_id=device_id, thinq_type=dtype, type_name=type_name, icon=icon,
+                                  device_name=info_in.get("alias") or type_name, model=info_in.get("modelName", "")),
+                             specs)
+        self._cloud_mark_removed("thinq", "thinq_id", seen)
         self._thinq_list_at = time.time()
 
     def thinq_poll(self, device_id: int, api: lg.ThinQApi | None = None) -> None:
@@ -781,189 +1026,15 @@ class Hub:
             if api is None or not dev or dev["source"] != "thinq" or dev["info"].get("removed"):
                 return
             thinq_id = dev["info"]["thinq_id"]
+            specs = dev["info"].get("specs") or []
         try:
             state = api.state(thinq_id)
         except lg.ThinQError as e:
             if e.code in ("1222", "1205", "1213", "1217"):  # desconectado ou fora da conta
-                with self.lock:
-                    if self._set_online(dev, False):
-                        self._save(dev)
-                        self._emit_device(dev)
+                self._cloud_offline(device_id)
                 return
             raise
-        self._thinq_apply(device_id, state)
-
-    def _thinq_apply(self, device_id: int, state) -> None:
-        with self.lock:
-            dev = self.devices.get(device_id)
-            if not dev:
-                return
-            specs = dev["info"].get("specs") or []
-            values = lg.parse_state(state, specs)
-            st = dev["state"]
-            old = st.get("thinq") or {}
-            changed = self._set_online(dev, True)
-            by_id = {s["id"]: s for s in specs}
-            history = {}
-            power = lg.power_spec(specs)
-            first = not old
-            for pid, value in values.items():
-                if old.get(pid) == value:
-                    continue
-                changed = True
-                spec = by_id.get(pid)
-                if spec is None:
-                    continue
-                if power and pid == power["id"] and value in ("POWER_ON", "POWER_OFF"):
-                    on = value == "POWER_ON"
-                    st.setdefault("power", {})["1"] = "ON" if on else "OFF"
-                    history["POWER1"] = 1.0 if on else 0.0
-                    if not first:
-                        self.log(dev["id"], f"{self.display_name(dev)} {'ligou' if on else 'desligou'}{self._who(dev['id'])}")
-                elif not first and spec["type"] in ("enum", "boolean") and spec["key"] in LOG_KEYS:
-                    self.log(dev["id"], f"{self.display_name(dev)}: {spec['name']} → {lg.format_value(spec, value)}"
-                                        f"{self._who(dev['id'])}")
-                if lg.is_numeric(spec, value) and spec["readable"] and not spec["writable"]:
-                    history[pid] = float(value)
-            st["thinq"] = values
-            # números também vão para o histórico a cada 10 minutos, mesmo sem mudar
-            last = st.get("history_at", "")
-            if last < (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat():
-                history.update({pid: float(v) for pid, v in values.items()
-                                if pid in by_id and lg.is_numeric(by_id[pid], v) and not by_id[pid]["writable"]})
-                st["history_at"] = now_iso()
-            self._history(dev, history)
-            dev["last_seen"] = now_iso()
-            self._save(dev)
-            if changed:
-                self._emit_device(dev)
-
-    def thinq_set(self, device_id: int, prop: str, value, who: str = "") -> tuple[bool, str]:
-        """Muda uma propriedade de um aparelho LG (validada pelo perfil). Devolve (ok, mensagem de erro)."""
-        with self.lock:
-            dev = self.devices.get(device_id)
-            if not dev or dev["ignored"] or dev["source"] != "thinq":
-                return False, "aparelho não encontrado"
-            spec = next((s for s in dev["info"].get("specs") or [] if s["id"] == prop), None)
-            thinq_id = dev["info"].get("thinq_id")
-        if spec is None:
-            return False, "propriedade desconhecida"
-        try:
-            value = lg.check_value(spec, value)
-        except ValueError as e:
-            return False, str(e)
-        api = self.thinq_api()
-        if api is None:
-            return False, "LG ThinQ não configurado"
-        if who:
-            self.pending[device_id] = (who, time.time())
-        try:
-            api.control(thinq_id, lg.control_payload(spec, value))
-        except lg.ThinQError as e:
-            if e.code == "1306":
-                self._thinq_fail(e)
-            return False, str(e)
-        except Exception as e:
-            return False, f"sem resposta da LG ({e.__class__.__name__})"
-        self._raw(device_id, f"thinq/{thinq_id}/control", json.dumps(lg.control_payload(spec, value), ensure_ascii=False))
-        # o aparelho leva alguns segundos para mudar: lê o estado de novo logo depois
-        timer = threading.Timer(self.THINQ_AFTER_CONTROL, self._thinq_refresh_quiet, args=(device_id,))
-        timer.daemon = True
-        timer.start()
-        return True, ""
-
-    def _thinq_refresh_quiet(self, device_id: int) -> None:
-        try:
-            self.thinq_poll(device_id)
-        except Exception as e:
-            self.thinq_error = str(e)
-
-    def _thinq_power_command(self, dev: dict, command: str, value: str, who: str) -> tuple[bool, str]:
-        """POWER/POWER1 ON|OFF|TOGGLE (cartões, app e agendamentos) para aparelhos LG. Chamado com o lock."""
-        if command.upper() not in ("POWER", "POWER1"):
-            return False, "aparelhos LG só aceitam ligar e desligar por comando"
-        spec = lg.power_spec(dev["info"].get("specs") or [])
-        if spec is None:
-            return False, "este aparelho LG não liga nem desliga pela API"
-        v = value.upper()
-        if v == "TOGGLE":
-            v = "OFF" if dev["state"].get("power", {}).get("1") == "ON" else "ON"
-        if v not in ("ON", "OFF"):
-            return False, "use ON, OFF ou TOGGLE"
-        device_id = dev["id"]
-        target = "POWER_ON" if v == "ON" else "POWER_OFF"
-        self.lock.release()  # a chamada à LG pode demorar: não segura o lock
-        try:
-            return self.thinq_set(device_id, spec["id"], target, who)
-        finally:
-            self.lock.acquire()
-
-    def _thinq_public(self, dev: dict) -> dict:
-        info, st = dev["info"], dev["state"]
-        specs = info.get("specs") or []
-        values = st.get("thinq") or {}
-        power = lg.power_spec(specs)
-        relays = []
-        if power:
-            relays = [{"index": 1, "type": "relay", "name": self.relay_name(dev, 1), "state": st.get("power", {}).get("1")}]
-        sensors, properties = [], []
-        for s in specs:
-            v = values.get(s["id"])
-            if not s["readable"] and not s["writable"]:
-                continue
-            if power and s["id"] == power["id"]:
-                continue
-            if lg.is_numeric(s, v) and not s["writable"]:
-                sensors.append({"key": s["id"], "name": s["name"], "unit": s["unit"], "value": v,
-                                "icon": "timer" if s["type"] == "duration" else
-                                "thermometer" if s["unit"] in ("°C", "°F") else
-                                "water" if "umid" in s["name"].lower() else "gauge",
-                                "source": ""})
-                continue
-            if s["id"] == "error" and not v:
-                continue
-            p = {"id": s["id"], "name": s["name"], "type": s["type"], "writable": s["writable"], "unit": s["unit"],
-                 "value": v, "text": lg.format_value(s, v)}
-            if s.get("options") is not None:
-                p["options"] = [{"value": o, "label": lg.format_value(s, o)} for o in s["options"]]
-            if s["type"] == "range":
-                p.update(min=s.get("min"), max=s.get("max"), step=s.get("step"))
-            properties.append(p)
-        status = self._thinq_status(specs, values, power, st)
-        room = self.rooms.get(dev["room_id"]) if dev["room_id"] else None
-        return {
-            "id": dev["id"], "topic": dev["topic"], "name": self.display_name(dev),
-            "kind": "appliance", "room_id": dev["room_id"], "room": room["name"] if room else "",
-            "hidden": bool(dev["hidden"]), "online": dev["online"], "last_seen": dev["last_seen"],
-            "source": "thinq", "ip": "", "mac": "", "model": info.get("model", ""), "firmware": "",
-            "hostname": "", "web_url": "", "relays": relays, "light": None, "shutters": {},
-            "sensors": sensors, "energy": None, "wifi": None, "uptime": "",
-            "icon": info.get("icon", "appliance"), "type_name": info.get("type_name", "Aparelho LG"),
-            "status": status, "properties": properties,
-        }
-
-    @staticmethod
-    def _thinq_status(specs: list[dict], values: dict, power: dict | None, st: dict) -> str:
-        """Resumo para o cartão: "Lavando · 35 min", "Ligado · Refrigerar · 23°C"."""
-        parts = []
-        by_key = {}
-        for s in specs:
-            by_key.setdefault(s["key"], s)
-        if power:
-            parts.append("Ligado" if st.get("power", {}).get("1") == "ON" else "Desligado")
-            if st.get("power", {}).get("1") != "ON":
-                return parts[0]
-        for key in ("currentState", "currentJobMode"):
-            s = by_key.get(key)
-            if s and values.get(s["id"]) not in (None, "", "POWER_OFF") and not (power and key == "currentState"):
-                parts.append(lg.format_value(s, values[s["id"]]))
-                break
-        for key in ("remain", "currentTemperatureC", "currentTemperature", "targetTemperatureC", "targetTemperature"):
-            s = by_key.get(key)
-            if s and isinstance(values.get(s["id"]), (int, float)) and (key != "remain" or values[s["id"]] > 0):
-                parts.append(lg.format_value(s, values[s["id"]]))
-                break
-        return " · ".join(parts) or "—"
+        self._cloud_apply(device_id, lg.parse_state(state, specs))
 
     def _thinq_loop(self) -> None:
         while not self._stop.is_set():
@@ -976,9 +1047,179 @@ class Hub:
             except Exception as e:
                 print(f"[MyHome] LG ThinQ falhou: {e!r}", flush=True)
 
+    # ------------------------------------------------------------------ Samsung SmartThings
 
-# Propriedades cujas mudanças vão para o diário.
-LOG_KEYS = {"currentState", "doorState", "currentJobMode", "operationMode", "remoteControlEnabled", "error"}
+    ST_POLL = 90            # segundos entre leituras do estado de cada aparelho
+    ST_LIST = 30 * 60       # segundos entre atualizações da lista de aparelhos da conta
+    ST_KEYS = ("client_id", "client_secret", "redirect_uri", "access_token", "refresh_token", "expires_at")
+
+    def st_ready(self) -> bool:
+        c = self.st_cfg
+        return bool(c["client_id"] and c["client_secret"] and c["refresh_token"])
+
+    def _st_store(self, **values) -> None:
+        """Guarda a configuração do SmartThings no banco (o refresh token muda a cada renovação)."""
+        with self.lock:
+            self.st_cfg.update(values)
+            for k, v in values.items():
+                self.conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
+                                  "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (f"st_{k}", str(v)))
+            self.conn.commit()
+
+    def _st_tokens(self, tokens: dict) -> None:
+        self._st_store(access_token=tokens["access_token"],
+                       refresh_token=tokens.get("refresh_token") or self.st_cfg["refresh_token"],
+                       expires_at=int(time.time() + int(tokens.get("expires_in") or 86400)))
+
+    def st_configure(self, client_id: str, client_secret: str, redirect_uri: str) -> None:
+        changed = (client_id, client_secret) != (self.st_cfg["client_id"], self.st_cfg["client_secret"])
+        self._st_store(client_id=client_id, client_secret=client_secret, redirect_uri=redirect_uri)
+        if changed:  # outro app OAuth: os tokens antigos não valem mais
+            self._st_store(access_token="", refresh_token="", expires_at=0)
+        self.st_error = ""
+
+    def st_disconnect(self) -> None:
+        self._st_store(**{k: "" for k in self.ST_KEYS})
+        self.st_error = ""
+        self.st_synced = ""
+
+    def st_authorize(self, code: str) -> None:
+        """Troca o código do login da Samsung pelos tokens (levanta STError)."""
+        c = self.st_cfg
+        tokens = stc.exchange_code(c["client_id"], c["client_secret"], code, c["redirect_uri"], http=self._st_http)
+        self._st_tokens(tokens)
+        self.st_error = ""
+        self._st_list_at = 0.0
+        self._st_backoff_until = 0.0
+        self._st_wake.set()
+
+    def st_api(self) -> stc.SmartThingsApi | None:
+        """Cliente com um token válido: renova o acesso (24 h) pelo refresh token quando falta pouco."""
+        if not self.st_ready():
+            return None
+        with self._st_token_lock:
+            c = self.st_cfg
+            if not c["access_token"] or float(c["expires_at"] or 0) - time.time() < 600:
+                try:
+                    tokens = stc.refresh(c["client_id"], c["client_secret"], c["refresh_token"], http=self._st_http)
+                except stc.STError as e:
+                    if e.code == 401:  # refresh token vencido (30 dias sem uso) ou app apagado
+                        self._st_store(access_token="", refresh_token="", expires_at=0)
+                    raise
+                self._st_tokens(tokens)
+            return stc.SmartThingsApi(self.st_cfg["access_token"], http=self._st_http)
+
+    def st_devices(self) -> list[dict]:
+        return self.cloud_devices("smartthings")
+
+    def _st_fail(self, e: Exception) -> None:
+        self.st_error = str(e)
+        if isinstance(e, stc.STError) and e.code == 429:
+            self._st_backoff_until = time.time() + 5 * 60
+        if isinstance(e, stc.STError) and e.code == 401:
+            self._st_store(expires_at=0)  # tenta renovar o acesso na próxima vez
+
+    def st_sync(self, force_list: bool = False) -> bool:
+        """Atualiza a lista de aparelhos (de tempos em tempos) e lê o estado de todos. Devolve se deu certo."""
+        if not self.st_ready() or time.time() < self._st_backoff_until:
+            return False
+        try:
+            api = self.st_api()
+            if force_list or time.time() - self._st_list_at > self.ST_LIST:
+                self._st_load_list(api)
+            else:
+                for dev in self.st_devices():
+                    if not dev["ignored"]:
+                        self.st_poll(dev["id"], api)
+        except stc.STError as e:
+            self._st_fail(e)
+            return False
+        except Exception as e:  # rede fora do ar, resposta estranha
+            self.st_error = f"sem resposta do SmartThings ({e.__class__.__name__})"
+            return False
+        self.st_error = ""
+        self.st_synced = now_iso()
+        return True
+
+    def _st_load_list(self, api: stc.SmartThingsApi) -> None:
+        seen = set()
+        for item in api.devices():
+            st_id = str(item.get("deviceId") or "")
+            if not stc.valid_id(st_id):
+                continue
+            seen.add(st_id)
+            try:
+                status = api.status(st_id)
+            except stc.STError as e:
+                if e.code in (401, 429):
+                    raise
+                status = {}
+            specs = stc.parse_device(item, status)
+            type_name, icon = stc.device_type(item)
+            label = item.get("label") or item.get("name") or type_name
+            ocf = item.get("ocf") or {}
+            model = ocf.get("modelNumber") or item.get("deviceTypeName") or item.get("manufacturerName") or ""
+            light = stc.is_light(item, specs)
+            device_id = self._cloud_load(
+                "smartthings", f"st-{st_id}", f"Aparelho SmartThings encontrado: {label}",
+                dict(st_id=st_id, type_name=type_name, icon=icon, device_name=label, model=str(model)[:80],
+                     categories=stc.categories(item)), specs, relay_type="light" if light else "relay")
+            with self.lock:
+                dev = self.devices.get(device_id)
+                skip = not dev or dev["ignored"]
+            if not skip and status:
+                self._st_apply_health(device_id, api, st_id, status)
+        self._cloud_mark_removed("smartthings", "st_id", seen)
+        self._st_list_at = time.time()
+
+    def st_poll(self, device_id: int, api: stc.SmartThingsApi | None = None) -> None:
+        api = api or self.st_api()
+        with self.lock:
+            dev = self.devices.get(device_id)
+            if api is None or not dev or dev["source"] != "smartthings" or dev["info"].get("removed"):
+                return
+            st_id = dev["info"]["st_id"]
+        try:
+            status = api.status(st_id)
+        except stc.STError as e:
+            if e.code == 404:
+                self._cloud_offline(device_id)
+                return
+            raise
+        self._st_apply_health(device_id, api, st_id, status)
+
+    def _st_apply_health(self, device_id: int, api: stc.SmartThingsApi, st_id: str, status: dict) -> None:
+        try:
+            health = api.health(st_id).get("state")
+        except stc.STError as e:
+            if e.code in (401, 429):
+                raise
+            health = None
+        if health == "OFFLINE":
+            self._cloud_offline(device_id)
+            return
+        with self.lock:
+            dev = self.devices.get(device_id)
+            specs = (dev["info"].get("specs") or []) if dev else []
+        self._cloud_apply(device_id, stc.parse_status(status, specs))
+
+    def _st_loop(self) -> None:
+        while not self._stop.is_set():
+            woke = self._st_wake.wait(self.ST_POLL)
+            self._st_wake.clear()
+            if self._stop.is_set():
+                return
+            try:
+                self.st_sync(force_list=woke)
+            except Exception as e:
+                print(f"[MyHome] SmartThings falhou: {e!r}", flush=True)
+
+
+CLOUD = {
+    "thinq": {"mod": lg, "key": "thinq", "brand": "LG", "type": "Aparelho LG", "from": "da LG"},
+    "smartthings": {"mod": stc, "key": "smartthings", "brand": "SmartThings", "type": "Aparelho SmartThings",
+                    "from": "do SmartThings"},
+}
 
 
 def _is_online(topic: str, data, dev: dict | None) -> bool:

@@ -22,11 +22,12 @@ private val MAIN_SENSORS = setOf("Temperature", "Humidity", "Illuminance", "Pres
 /** Cartões de um aparelho, na mesma regra da página do servidor. */
 fun entities(dev: Device): List<Entity> {
     val out = mutableListOf<Entity>()
-    if (dev.source == "thinq") {
-        // Aparelho LG: um cartão só, com o resumo do servidor; toque liga/desliga quando ele aceita.
+    if (dev.kind == "appliance") {
+        // Aparelho de nuvem (LG, SmartThings): um cartão só, com o resumo do servidor; toque liga/desliga quando ele aceita.
         val r = dev.relays.firstOrNull()
         val state = if (dev.online) dev.status.ifBlank { "—" } else "Offline"
-        return listOf(Entity("${dev.id}-lg", dev, "appliance", dev.icon.ifBlank { "appliance" }, dev.name, state,
+        val kind = if (r?.type == "light") "light" else "appliance"
+        return listOf(Entity("${dev.id}-lg", dev, kind, dev.icon.ifBlank { "appliance" }, dev.name, state,
             on = r?.on == true, relay = r?.index))
     }
     for (r in dev.relays) {

@@ -47,14 +47,14 @@ Cada aparelho:
 | Campo | Tipo | Descrição |
 |---|---|---|
 | `id` | int | identificador no MyHome |
-| `topic` | str | tópico MQTT do Tasmota (`http-<ip>` para aparelhos só por HTTP, `thinq-<id>` para LG ThinQ) |
+| `topic` | str | tópico MQTT do Tasmota (`http-<ip>` para aparelhos só por HTTP, `thinq-<id>` para LG ThinQ, `st-<id>` para SmartThings) |
 | `name` | str | nome dado no MyHome ou, sem ele, o do Tasmota |
-| `kind` | str | `light`, `switch`, `shutter`, `sensor` ou `appliance` (LG ThinQ) |
+| `kind` | str | `light`, `switch`, `shutter`, `sensor` ou `appliance` (LG ThinQ e SmartThings) |
 | `room_id`, `room` | int/null, str | cômodo |
 | `hidden` | bool | fora da Visão geral |
 | `online` | bool | online (LWT do MQTT ou resposta HTTP) |
 | `last_seen` | str/null | última mensagem recebida |
-| `source` | str | `mqtt`, `http` ou `thinq` |
+| `source` | str | `mqtt`, `http`, `thinq` ou `smartthings` |
 | `ip`, `mac`, `model`, `firmware`, `hostname`, `web_url` | str | informações do aparelho |
 | `relays` | lista | `{"index": 1, "name": "Abajur", "type": "relay"\|"light"\|"shutter", "state": "ON"\|"OFF"\|null}` |
 | `light` | obj/null | `{"caps": ["dimmer","color","ct","white"], "relay": 1, "dimmer": 60, "color": "FF8000", "ct": 300, "hsb": [30,100,60], "white": 0}` |
@@ -64,16 +64,18 @@ Cada aparelho:
 | `wifi` | obj/null | `{"rssi": 82, "signal": -59, "ssid": "Casa"}` |
 | `uptime` | str | tempo ligado no formato do Tasmota (`2T03:04:05`) |
 
-Aparelhos **LG ThinQ** (`source: "thinq"`, `kind: "appliance"`) usam os mesmos campos e mais:
+Aparelhos **LG ThinQ** (`source: "thinq"`) e **SmartThings** (`source: "smartthings"`), com `kind: "appliance"`, usam os
+mesmos campos e mais:
 
 | Campo | Tipo | Descrição |
 |---|---|---|
-| `icon` | str | `air-conditioner`, `washer`, `dryer`, `fridge`, `dishwasher`, `robot-vacuum`, `air-purifier`… (ou `appliance`) |
+| `icon` | str | `air-conditioner`, `washer`, `dryer`, `fridge`, `dishwasher`, `robot-vacuum`, `air-purifier`, `lightbulb`, `television`, `lock`, `door`, `motion`… (ou `appliance`) |
 | `type_name` | str | tipo em português (`Ar-condicionado`, `Lavadora`…) |
 | `status` | str | resumo para o cartão (`Ligado · Refrigerar · 27,5°C`, `Em funcionamento · 35 min`) |
-| `properties` | lista | propriedades do aparelho, lidas do perfil da LG (abaixo) |
+| `properties` | lista | propriedades do aparelho, lidas do perfil da LG ou das capabilities do SmartThings (abaixo) |
 
-`relays` tem o relé `1` quando o aparelho liga e desliga pela API (ar-condicionado, purificador…): `power`
+`relays` tem o relé `1` quando o aparelho liga e desliga pela API (ar-condicionado, purificador, luz, tomada…;
+`type: "light"` nas luzes do SmartThings): `power`
 liga e desliga como num Tasmota, inclusive nos agendamentos. Medidas numéricas só de leitura (temperatura,
 tempo restante…) vão para `sensors` e para o histórico. As demais vão para `properties`:
 
@@ -106,16 +108,16 @@ Todos os campos são opcionais; `room_id: null` tira do cômodo. Devolve o apare
 | `POST /api/devices/<id>/light` | `{"dimmer": 0-100, "color": "RRGGBB", "ct": 153-500, "white": 0-100}` (qualquer um) | `Dimmer`, `Color #RRGGBB`, `CT`, `White` |
 | `POST /api/devices/<id>/shutter` | `{"index": 1, "position": 0-100}` ou `{"index": 1, "action": "open"\|"close"\|"stop"}` | `ShutterPosition<n>`, `ShutterOpen<n>`… |
 | `POST /api/devices/<id>/command` | `{"command": "TelePeriod", "value": "60"}` ou `{"command": "TelePeriod 60"}` | o comando informado |
-| `POST /api/devices/<id>/property` | `{"id": "temperature.targetTemperature", "value": 23}` (só LG ThinQ, propriedades com `writable`) | controle da LG ThinQ |
-| `POST /api/devices/<id>/refresh` | — | pede `Status 0` (MQTT) ou consulta o aparelho (HTTP ou LG) |
+| `POST /api/devices/<id>/property` | `{"id": "temperature.targetTemperature", "value": 23}` (só LG ThinQ e SmartThings, propriedades com `writable`) | controle pela nuvem da LG ou da Samsung |
+| `POST /api/devices/<id>/refresh` | — | pede `Status 0` (MQTT) ou consulta o aparelho (HTTP, LG ou SmartThings) |
 
 A resposta `{"ok": true}` quer dizer que o comando foi enviado; o novo estado chega pelo evento `device`
 (ou por `GET /api/devices/<id>`). Em `command`, o **usuário** só pode mandar comandos de controle
 (`POWER`, `Dimmer`, `Color`, `HSBColor`, `CT`, `White`, `Fade`, `Speed`, `Scheme`, `Shutter*`); o
-**administrador** pode mandar qualquer comando (inclusive `Backlog`). Aparelhos LG só aceitam `POWER`.
+**administrador** pode mandar qualquer comando (inclusive `Backlog`). Aparelhos LG e SmartThings só aceitam `POWER`.
 
 Em `property`, o valor é conferido com o perfil do aparelho (opção existente, faixa e passo): valor inválido
-devolve `400`; recusa da LG (aparelho desligado, controle remoto desativado no aparelho, limite de chamadas)
+devolve `400`; recusa da nuvem (aparelho desligado, controle remoto desativado no aparelho, limite de chamadas)
 devolve `502` com o motivo em `error`.
 
 ### `GET /api/devices/<id>/history`

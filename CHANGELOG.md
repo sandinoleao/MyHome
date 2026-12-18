@@ -3,6 +3,31 @@
 Mudanças do MyHome. A versão fica no arquivo `VERSION`; ao mudar no `main`, o workflow
 **Release** publica o release `vX.Y.Z` com as notas da seção correspondente e a imagem Docker.
 
+## [1.4.0] - 2026-12-18
+
+### Adicionado
+
+- **Samsung SmartThings**: aparelhos da conta SmartThings (eletrodomésticos e TVs Samsung e aparelhos de outras
+  marcas ligados a um hub SmartThings) pela API oficial, com login **OAuth** em
+  **Configurações › Samsung SmartThings**.
+  - O administrador cria um app OAuth na própria conta (SmartThings CLI) e entra com a Samsung uma vez; o
+    MyHome renova o acesso (24 h) sozinho e guarda o refresh token novo. Se o retorno automático não
+    funcionar, dá para colar o endereço final do login.
+  - Controles montados pelas capabilities: liga/desliga (também nos agendamentos), brilho, temperatura de cor,
+    cor, modo, ventilação e temperatura do ar-condicionado e da geladeira (na faixa que o aparelho informa),
+    fechadura, porta, persiana, válvula, volume, entrada e reprodução da TV, robô aspirador, lavadora e mais.
+  - Medidas (temperatura, umidade, luminosidade, potência, energia, bateria, qualidade do ar, tempo
+    restante) no histórico; porta, presença, vazamento, fumaça, fechadura e estado da máquina no diário.
+  - Cartão com ícone do tipo e resumo (`Acesa · 60%`, `Fechado · 24,5°C`, `Ligado · Lavando · 35 min`); luzes
+    contam em "luzes acesas".
+  - Estado lido a cada 90 segundos e logo depois de cada comando; aparelho fora do ar fica offline; limite
+    de chamadas espera 5 minutos.
+- App Android: aparelhos SmartThings, com luzes como luzes e novos ícones (TV, fechadura, porta, sensores).
+
+### Corrigido
+
+- Página do aparelho: a cor do tipo (luz acesa, tomada ligada…) não aparecia no cabeçalho nem nos controles.
+
 ## [1.3.0] - 2026-12-18
 
 ### Adicionado

@@ -27,6 +27,8 @@ que usa a mesma [API](docs/API.md) da página. Veja [docs/ANDROID.md](docs/ANDRO
 - **Diário**: ligou/desligou (e quem mandou: usuário ou agendamento), online/offline, aparelhos novos.
 - **Agendamentos**: ligar, desligar, alternar, brilho, cor, temperatura de cor, posição da persiana ou
   qualquer comando Tasmota num horário, nos dias da semana escolhidos.
+- **Eletrodomésticos LG (ThinQ) e Samsung SmartThings**: os aparelhos das duas contas aparecem junto dos
+  Tasmota, com controles, histórico, diário e agendamentos (veja abaixo).
 - **Modo escuro** automático (segue o sistema) e layout para celular, com instalação como app pelo
   navegador.
 
@@ -79,6 +81,39 @@ também funciona nos agendamentos), modos, temperatura desejada, ventilação et
 o histórico, e mudanças de estado (ligou, terminou, porta aberta) vão para o diário. O estado é lido da nuvem
 da LG a cada 2 minutos e logo depois de cada comando. Alguns aparelhos (como lavadoras) só aceitam comandos
 com o **controle remoto** ativado no próprio aparelho.
+
+## Samsung SmartThings
+
+O MyHome também lê e controla os aparelhos da conta **SmartThings**: eletrodomésticos e TVs Samsung e os
+aparelhos de outras marcas ligados a um hub SmartThings (Zigbee, Z-Wave, Matter): luzes, tomadas, sensores de
+porta, movimento, temperatura e vazamento, fechaduras, persianas, ar-condicionado, geladeira, lavadora…
+
+Os tokens pessoais do SmartThings valem só 24 horas, então o acesso é por **OAuth**: você cria uma vez um
+"app" na sua conta e o MyHome renova o acesso sozinho.
+
+1. Instale o [SmartThings CLI](https://github.com/SmartThingsCommunity/smartthings-cli/releases) (ou
+   `npm install -g @smartthings/cli`).
+2. No MyHome, abra **Configurações › Samsung SmartThings** e copie o **Endereço de retorno** (algo como
+   `http://192.168.1.10:8080/configuracoes/smartthings/retorno`).
+3. Rode `smartthings apps:create` (o CLI abre o login da Samsung no navegador) e responda:
+   - tipo: **OAuth-In App**; nome: `MyHome` (descrição, ícone e Target URL podem ficar em branco);
+   - escopos: marque **`r:devices:*`** e **`x:devices:*`**;
+   - Redirect URI: cole o endereço de retorno do passo 2.
+4. O CLI mostra o **OAuth Client Id** e o **OAuth Client Secret** (o secret aparece uma vez só: guarde).
+5. No MyHome, cole os dois, clique em **Salvar e entrar com a Samsung**, entre com a conta do SmartThings
+   e autorize. Você volta para o MyHome com os aparelhos encontrados.
+
+Se a Samsung não aceitar o endereço `http://` do MyHome como Redirect URI, use `https://httpbin.org/get` no
+CLI e no campo **Endereço de retorno** do MyHome; depois de autorizar, copie o endereço final da página
+(com `?code=…&state=…`) e cole em **Não voltou sozinho?**.
+
+O MyHome mostra cada aparelho com um resumo (`Acesa · 60%`, `Fechado · 24,5°C`, `Em funcionamento · 35 min`)
+e monta os controles a partir das capabilities: liga/desliga (também nos agendamentos), brilho,
+temperatura de cor, modo e temperatura do ar-condicionado, temperatura da geladeira, fechadura, persiana,
+volume e entrada da TV… Temperaturas, umidade, potência, energia e bateria vão para o histórico; porta,
+presença, vazamento, fumaça, fechadura e mudança de estado vão para o diário. O estado é lido da nuvem da
+Samsung a cada 90 segundos e logo depois de cada comando. Se o MyHome ficar mais de 30 dias sem renovar o
+acesso, basta entrar com a Samsung de novo.
 
 ## Servidor (Docker)
 
@@ -151,6 +186,8 @@ MyHome/
 │   │   ├── app.py           páginas, login, papéis e API
 │   │   ├── hub.py           MQTT, estado dos aparelhos, HTTP, histórico, diário, eventos
 │   │   ├── tasmota.py       interpretação das mensagens e validação de comandos
+│   │   ├── cloud.py         partes comuns dos aparelhos de nuvem (validação e textos)
+│   │   ├── smartthings.py   SmartThings: API oficial, OAuth e leitura das capabilities
 │   │   ├── thinq.py         LG ThinQ: API oficial e leitura dos perfis dos aparelhos
 │   │   ├── scheduler.py     agendamentos
 │   │   ├── db.py            banco SQLite

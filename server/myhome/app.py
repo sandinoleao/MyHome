@@ -19,11 +19,12 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from . import db, scheduler
 from . import tasmota as tm
-from . import thinq as lg
+from . import cloud
+from . import smartthings as stc
 from .hub import Hub
 from .icons import ICONS, svg
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 USERNAME = re.compile(r"^[A-Za-z0-9._-]{2,32}$")
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -65,13 +66,15 @@ def create_app(config: dict | None = None) -> Flask:
         _ensure_admin(app, conn)
         broker = load_broker(conn)
         thinq_cfg = load_thinq(conn)
+        st_cfg = load_smartthings(conn)
 
     tz = ZoneInfo(app.config["TIMEZONE"])
     hub = Hub(app.config["DATABASE"], mqtt={
         **broker, "client_id": app.config["MQTT_CLIENT_ID"],
         "discovery_prefix": app.config["DISCOVERY_PREFIX"], "group_topic": app.config["GROUP_TOPIC"],
     }, history_days=app.config["HISTORY_DAYS"], publish=app.config.get("MQTT_PUBLISH"),
-        http_get=app.config.get("HTTP_GET"), thinq=thinq_cfg, thinq_http=app.config.get("THINQ_HTTP"))
+        http_get=app.config.get("HTTP_GET"), thinq=thinq_cfg, thinq_http=app.config.get("THINQ_HTTP"),
+        smartthings=st_cfg, st_http=app.config.get("ST_HTTP"))
     app.extensions["myhome_hub"] = hub
     if app.config["START_HUB"]:
         hub.start()
@@ -244,7 +247,7 @@ def create_app(config: dict | None = None) -> Flask:
         for k in sorted(keys, key=lambda k: (k.startswith("POWER"), tm.sensor_order(k))):
             if k.startswith("POWER"):
                 out.append({"key": k, "name": relay_names.get(k, k), "unit": "", "step": True})
-            elif dev.get("source") == "thinq":
+            elif dev.get("source") in ("thinq", "smartthings"):
                 s_ = known.get(k)
                 if s_:
                     out.append({"key": k, "name": s_["name"], "unit": s_["unit"], "step": False})
@@ -575,6 +578,74 @@ def create_app(config: dict | None = None) -> Flask:
             flash(f"LG ThinQ conectado: {n} aparelho{'s' if n != 1 else ''} encontrado{'s' if n != 1 else ''}.")
         else:
             flash(f"Token salvo, mas a LG respondeu: {hub.thinq_error or 'erro desconhecido'}.")
+        return redirect(url_for("settings"))
+
+    def st_redirect_default() -> str:
+        return request.host_url.rstrip("/") + url_for("smartthings_return")
+
+    def st_finish(code: str, state: str | None) -> None:
+        # o código colado sozinho vem pelo formulário (com CSRF); com state, ele tem que ser o deste login
+        expected = session.pop("st_state", None) if state is not None else None
+        if state is not None and (not expected or not hmac.compare_digest(state, expected)):
+            flash("O login da Samsung não confere com o pedido deste MyHome: tente entrar de novo.")
+            return
+        if not code or not re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,1024}", code):
+            flash("Código inválido: copie o endereço inteiro para onde a Samsung mandou depois do login.")
+            return
+        try:
+            hub.st_authorize(code)
+        except stc.STError as e:
+            flash(f"A Samsung recusou o login: {e}.")
+            return
+        except Exception as e:
+            flash(f"Sem resposta da Samsung ({e.__class__.__name__}).")
+            return
+        if hub.st_sync(force_list=True):
+            n = len([d for d in hub.st_devices() if not d["info"].get("removed")])
+            flash(f"SmartThings conectado: {n} aparelho{'s' if n != 1 else ''} encontrado{'s' if n != 1 else ''}.")
+        else:
+            flash(f"Login feito, mas o SmartThings respondeu: {hub.st_error or 'erro desconhecido'}.")
+
+    @app.post("/configuracoes/smartthings")
+    @admin_required
+    def save_smartthings():
+        f = request.form
+        if f.get("remove"):
+            hub.st_disconnect()
+            flash("SmartThings desligado. Os aparelhos ficam na lista até você apagá-los.")
+            return redirect(url_for("settings"))
+        client_id = (f.get("client_id") or "").strip()
+        secret = (f.get("client_secret") or "").strip() or hub.st_cfg["client_secret"]
+        redirect_uri = (f.get("redirect_uri") or "").strip() or st_redirect_default()
+        if not re.fullmatch(r"[A-Za-z0-9-]{8,100}", client_id):
+            flash("Client ID inválido: copie o OAuth Client Id que o SmartThings CLI mostrou.")
+            return redirect(url_for("settings"))
+        if not re.fullmatch(r"[A-Za-z0-9._~+/=-]{8,200}", secret or ""):
+            flash("Client Secret inválido: copie o OAuth Client Secret que o SmartThings CLI mostrou.")
+            return redirect(url_for("settings"))
+        if not re.fullmatch(r"https?://[^\s<>\"']{3,500}", redirect_uri):
+            flash("Endereço de retorno inválido: use um endereço http(s) completo.")
+            return redirect(url_for("settings"))
+        hub.st_configure(client_id, secret, redirect_uri)
+        state = secrets.token_urlsafe(24)
+        session["st_state"] = state
+        return redirect(stc.authorize_url(client_id, redirect_uri, state))
+
+    @app.get("/configuracoes/smartthings/retorno")
+    @admin_required
+    def smartthings_return():
+        if request.args.get("error"):
+            session.pop("st_state", None)
+            flash(f"Login da Samsung cancelado ({request.args.get('error')[:60]}).")
+        else:
+            st_finish(request.args.get("code", ""), request.args.get("state", ""))
+        return redirect(url_for("settings"))
+
+    @app.post("/configuracoes/smartthings/codigo")
+    @admin_required
+    def smartthings_code():
+        code, state = stc.code_from_input(request.form.get("code", ""))
+        st_finish(code, state)
         return redirect(url_for("settings"))
 
     @app.post("/comodos")
@@ -911,20 +982,20 @@ def create_app(config: dict | None = None) -> Flask:
     @app.post("/api/devices/<int:device_id>/property")
     @api_auth()
     def api_property(device_id):
-        """Muda uma propriedade de um aparelho LG ThinQ: {"id": "<propriedade>", "value": ...}."""
+        """Muda uma propriedade de um aparelho LG ThinQ ou SmartThings: {"id": "<propriedade>", "value": ...}."""
         dev = device_or_404(device_id)
         data = body()
         prop = str(data.get("id", ""))
-        if dev["source"] != "thinq":
-            return jsonify(error="só aparelhos LG ThinQ têm propriedades"), 400
-        spec = next((s for s in hub.devices[device_id]["info"].get("specs") or [] if s["id"] == prop), None)
+        if dev["source"] not in ("thinq", "smartthings"):
+            return jsonify(error="só aparelhos LG ThinQ e SmartThings têm propriedades"), 400
+        spec = hub.cloud_spec(device_id, prop)
         if spec is None:
             return jsonify(error="propriedade desconhecida"), 400
         try:
-            lg.check_value(spec, data.get("value"))
+            cloud.check_value(spec, data.get("value"))
         except ValueError as e:
             return jsonify(error=str(e)), 400
-        ok, err = hub.thinq_set(device_id, prop, data.get("value"), who=who())
+        ok, err = hub.cloud_set(device_id, prop, data.get("value"), who=who())
         if not ok:
             return jsonify(error=err), 502
         return jsonify(ok=True)
@@ -933,11 +1004,11 @@ def create_app(config: dict | None = None) -> Flask:
     @api_auth()
     def api_refresh(device_id):
         dev = device_or_404(device_id)
-        if dev["source"] == "thinq":
+        if dev["source"] in ("thinq", "smartthings"):
             try:
-                hub.thinq_poll(device_id)
+                hub.cloud_poll(device_id)
             except Exception as e:
-                return jsonify(error=f"LG: {e}"), 502
+                return jsonify(error=f"{'LG' if dev['source'] == 'thinq' else 'SmartThings'}: {e}"), 502
         elif dev["source"] == "http":
             hub.poll_http(device_id)
         else:
@@ -1153,6 +1224,22 @@ def load_thinq(conn) -> dict:
         _set(conn, "thinq_client_id", client_id)
         conn.commit()
     return {"token": rows.get("thinq_token", ""), "country": rows.get("thinq_country", "BR"), "client_id": client_id}
+
+
+ST_KEYS = ("client_id", "client_secret", "redirect_uri", "access_token", "refresh_token", "expires_at")
+
+
+def load_smartthings(conn) -> dict:
+    """App OAuth do SmartThings e os tokens da conta (o hub renova e grava de novo)."""
+    keys = tuple(f"st_{k}" for k in ST_KEYS)
+    rows = {r["key"]: r["value"] for r in conn.execute(
+        f"SELECT key, value FROM settings WHERE key IN ({', '.join('?' * len(keys))})", keys)}
+    cfg = {k: rows.get(f"st_{k}", "") for k in ST_KEYS}
+    try:
+        cfg["expires_at"] = int(float(cfg["expires_at"] or 0))
+    except ValueError:
+        cfg["expires_at"] = 0
+    return cfg
 
 
 def save_broker_settings(conn, host: str, port: int, user: str, password: str) -> None:

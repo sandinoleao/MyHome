@@ -16,6 +16,9 @@ import urllib.error
 import urllib.request
 import uuid
 
+from . import cloud
+from .cloud import check_value, is_numeric  # noqa: F401 (usadas pelo hub e pelos testes)
+
 # Chave fixa da API ThinQ Connect (pública, a mesma da biblioteca oficial da LG).
 API_KEY = "v6GFvkweNo7DK7yD3ylIZ9w52aKBU0eJ7wLXkSR3"
 PAT_URL = "https://connect-pat.lgthinq.com"
@@ -351,53 +354,6 @@ def power_spec(specs: list[dict]) -> dict | None:
     return None
 
 
-def is_numeric(spec: dict, value) -> bool:
-    return spec["type"] in ("range", "number", "duration") and not spec.get("clock") and isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
-def check_value(spec: dict, value):
-    """Valida e converte um valor para mandar ao aparelho. Devolve o valor ou levanta ValueError."""
-    if not spec.get("writable"):
-        raise ValueError("propriedade só de leitura")
-    t = spec["type"]
-    if t == "boolean":
-        if isinstance(value, bool):
-            return value
-        if str(value).lower() in ("true", "1", "on", "sim"):
-            return True
-        if str(value).lower() in ("false", "0", "off", "nao", "não"):
-            return False
-        raise ValueError("valor deve ser verdadeiro ou falso")
-    if t == "enum":
-        opts = spec.get("options") or []
-        if value in opts:
-            return value
-        for o in opts:
-            if str(o) == str(value):
-                return o
-        raise ValueError("valor fora das opções")
-    if t == "range":
-        try:
-            v = float(value)
-        except (TypeError, ValueError):
-            raise ValueError("valor numérico inválido") from None
-        lo, hi, step = spec.get("min"), spec.get("max"), spec.get("step") or 1
-        if lo is not None and v < lo or hi is not None and v > hi:
-            raise ValueError(f"valor fora da faixa ({lo} a {hi})")
-        if lo is not None and abs(((v - lo) / step) - round((v - lo) / step)) > 1e-6:
-            raise ValueError(f"valor deve andar de {step} em {step}")
-        return int(v) if v == int(v) else v
-    if t == "number":
-        try:
-            v = float(value)
-        except (TypeError, ValueError):
-            raise ValueError("valor numérico inválido") from None
-        return int(v) if v == int(v) else v
-    if t == "string":
-        return str(value)
-    raise ValueError("tipo de propriedade não suportado")
-
-
 def control_payload(spec: dict, value) -> dict:
     inner = {spec["key"]: value}
     if spec.get("location"):
@@ -406,15 +362,32 @@ def control_payload(spec: dict, value) -> dict:
 
 
 def format_value(spec: dict, value) -> str:
-    if value is None:
-        return "—"
-    if spec["type"] == "duration" and isinstance(value, (int, float)):
-        h, m = divmod(int(value), 60)
-        if spec.get("clock"):
-            return f"{h % 24:02d}:{m:02d}"
-        return f"{h} h {m:02d} min" if h else f"{m} min"
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        text = f"{value:g}".replace(".", ",")
-        unit = spec.get("unit") or ""
-        return f"{text}{unit}" if unit in ("°C", "°F", "%") else f"{text} {unit}".strip()
-    return value_label(value)
+    return cloud.format_value(spec, value, value_label)
+
+
+def status(specs: list[dict], values: dict, power: dict | None, on: bool) -> str:
+    """Resumo para o cartão: "Em funcionamento · 35 min", "Ligado · Refrigerar · 23°C"."""
+    parts = []
+    by_key = {}
+    for s in specs:
+        by_key.setdefault(s["key"], s)
+    if power:
+        if not on:
+            return "Desligado"
+        parts.append("Ligado")
+    for key in ("currentState", "currentJobMode"):
+        s = by_key.get(key)
+        if s and values.get(s["id"]) not in (None, "", "POWER_OFF") and not (power and key == "currentState"):
+            parts.append(format_value(s, values[s["id"]]))
+            break
+    for key in ("remain", "currentTemperatureC", "currentTemperature", "targetTemperatureC", "targetTemperature"):
+        s = by_key.get(key)
+        if s and isinstance(values.get(s["id"]), (int, float)) and (key != "remain" or values[s["id"]] > 0):
+            parts.append(format_value(s, values[s["id"]]))
+            break
+    return " · ".join(parts) or "—"
+
+
+# Propriedades cujas mudanças vão para o diário.
+LOG_KEYS = {"currentState", "doorState", "currentJobMode", "operationMode", "remoteControlEnabled", "error"}
+POWER_ON, POWER_OFF = "POWER_ON", "POWER_OFF"
