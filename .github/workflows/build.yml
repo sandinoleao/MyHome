@@ -41,6 +41,9 @@ jobs:
           java-version: 17
       - name: Testes e APK
         if: steps.has.outputs.app == 'true'
+        env:
+          # Espelho do Maven Central (o Robolectric baixa a imagem do Android; o Central às vezes recusa)
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
         run: ./gradlew testDebugUnitTest assembleDebug
       - name: Segredos de assinatura do release
         if: steps.has.outputs.app == 'true'
