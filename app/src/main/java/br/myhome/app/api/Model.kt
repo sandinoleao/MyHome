@@ -30,11 +30,20 @@ data class Energy(
 
 data class Wifi(val rssi: Int?, val signal: Int?, val ssid: String)
 
+data class PropOption(val value: Any, val label: String)
+
+/** Propriedade de um aparelho LG ThinQ: enum, boolean, range (número com faixa), number, duration ou string. */
+data class Property(
+    val id: String, val name: String, val type: String, val writable: Boolean, val unit: String,
+    val value: Any?, val text: String, val options: List<PropOption>?,
+    val min: Double?, val max: Double?, val step: Double?,
+)
+
 data class Device(
     val id: Int,
     val topic: String,
     val name: String,
-    /** light, switch, shutter ou sensor */
+    /** light, switch, shutter, sensor ou appliance (LG ThinQ) */
     val kind: String,
     val roomId: Int?,
     val room: String,
@@ -56,6 +65,11 @@ data class Device(
     val energy: Energy?,
     val wifi: Wifi?,
     val uptime: String,
+    /** Só nos aparelhos LG: ícone do tipo, nome do tipo, resumo do estado e propriedades. */
+    val icon: String = "",
+    val typeName: String = "",
+    val status: String = "",
+    val properties: List<Property> = emptyList(),
 ) {
     fun relayIsLight(r: Relay): Boolean = r.type == "light" || (light != null && light.relay == r.index)
 }
@@ -122,8 +136,21 @@ object Json {
                 Sensor(it.str("key"), it.str("name"), it.str("unit"), it.optDouble("value"), it.str("icon"), it.str("source"))
             },
             energy = energy, wifi = wifi, uptime = o.str("uptime"),
+            icon = o.str("icon"), typeName = o.str("type_name"), status = o.str("status"),
+            properties = o.optJSONArray("properties").map { property(it) },
         )
     }
+
+    private fun jsonValue(v: Any?): Any? = if (v == null || v == JSONObject.NULL) null else v
+
+    fun property(o: JSONObject) = Property(
+        id = o.str("id"), name = o.str("name"), type = o.str("type"), writable = o.optBoolean("writable"),
+        unit = o.str("unit"), value = jsonValue(o.opt("value")), text = o.str("text"),
+        options = o.optJSONArray("options")?.let { arr ->
+            (0 until arr.length()).map { i -> arr.getJSONObject(i).let { PropOption(it.get("value"), it.str("label")) } }
+        },
+        min = o.dblOrNull("min"), max = o.dblOrNull("max"), step = o.dblOrNull("step"),
+    )
 
     fun historyKey(o: JSONObject) = HistoryKey(o.str("key"), o.str("name"), o.str("unit"), o.optBoolean("step"))
 

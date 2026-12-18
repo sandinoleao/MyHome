@@ -27,6 +27,27 @@
     <p class="muted">Deixe o endereço vazio para desligar o MQTT (só os aparelhos HTTP continuam). Ao salvar, o MyHome se reconecta na hora, sem reiniciar.</p>
   </div>
   <div class="card">
+    <h3>{{ icon('washer', 20) }}LG ThinQ</h3>
+    {% set lg_devs = hub.thinq_devices() %}
+    <dl class="kv">
+      <dt>Estado</dt><dd>{% if not hub.thinq_cfg.token %}<span class="dot"></span> Não configurado{% elif hub.thinq_error %}<span class="dot off"></span> {{ hub.thinq_error }}{% elif hub.thinq_synced %}<span class="dot on"></span> Conectado{% else %}<span class="dot"></span> Conectando…{% endif %}</dd>
+      {% if hub.thinq_cfg.token %}
+      <dt>Aparelhos</dt><dd>{{ lg_devs|length }}</dd>
+      <dt>Última leitura</dt><dd>{{ hub.thinq_synced|dt if hub.thinq_synced else "—" }}</dd>
+      {% endif %}
+    </dl>
+    <form method="post" action="{{ url_for('save_thinq') }}" class="form wide" autocomplete="off" style="margin-top:12px">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <div class="row-fields">
+        <label>Token pessoal (PAT)<input name="token" type="password" value="" placeholder="{{ 'mantido' if hub.thinq_cfg.token else 'cole o token aqui' }}" autocomplete="new-password" spellcheck="false"></label>
+        <label style="flex:0 1 90px">País<input name="country" value="{{ hub.thinq_cfg.country }}" maxlength="2" pattern="[A-Za-z]{2}" required></label>
+      </div>
+      {% if hub.thinq_cfg.token %}<label class="check"><input type="checkbox" name="remove" value="1"> Desligar o LG ThinQ (apaga o token)</label>{% endif %}
+      <div><button class="primary">Salvar e conectar</button></div>
+    </form>
+    <p class="muted">Gere o token em <a href="https://connect-pat.lgthinq.com" target="_blank" rel="noopener">connect-pat.lgthinq.com</a> com a conta do app LG ThinQ: <b>Add new token</b>, marque todas as permissões e copie. Os aparelhos aparecem em Dispositivos e são lidos a cada 2 minutos.</p>
+  </div>
+  <div class="card">
     <h3>{{ icon('console', 20) }}Configurar um Tasmota</h3>
     <p class="muted">No console do Tasmota (página do aparelho › Tools › Console), envie:</p>
     <p><code class="cmd">Backlog MqttHost {{ hub.cfg.host or "IP-DO-BROKER" }}; MqttPort {{ hub.cfg.port }}; SetOption19 0</code></p>

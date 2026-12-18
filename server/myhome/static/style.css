@@ -139,6 +139,8 @@ td .name { display: flex; align-items: center; gap: 10px; font-weight: 500; }
 .tile.sensor { --c: var(--sensor); }
 .tile.energy { --c: var(--energy); }
 .tile.shutter { --c: var(--shutter); }
+.tile.appliance { --c: var(--sensor); }
+.tile.on.appliance { --c: var(--switch-on); }
 .tile.unavailable { opacity: 0.55; }
 .tile.unavailable .ti { --c: var(--muted); }
 .tile.busy .ti { animation: pulse 0.8s infinite alternate; }
@@ -228,3 +230,8 @@ input[type=range]:focus { outline: 2px solid var(--accent); outline-offset: 2px;
 .days input { margin: 0; }
 code.cmd { background: var(--bg); padding: 2px 6px; border-radius: 6px; font-size: 0.88rem; }
 footer { text-align: center; color: var(--muted); font-size: 0.8rem; padding: 24px; }
+
+/* ------------------------------------------------------------ propriedades (LG ThinQ) */
+.prop-row select, .prop-row input[type=number] { padding: 6px 10px; min-width: 120px; max-width: 220px; }
+.prop-row .prop-num { display: flex; align-items: center; gap: 6px; }
+.prop-row .prop-num input { width: 90px; min-width: 0; }

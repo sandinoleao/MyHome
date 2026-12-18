@@ -106,7 +106,7 @@ fun OverviewScreen(app: MyHomeApp, onOpen: (Int) -> Unit) {
                 // Resumo (como os "badges" do Home Assistant)
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     val lightsOn = ents.count { it.kind == "light" && it.on && it.device.online }
-                    val switches = ents.filter { it.kind == "switch" }
+                    val switches = ents.filter { it.kind == "switch" || (it.kind == "appliance" && it.relay != null) }
                     val power = visible.sumOf { d -> if (d.online) d.energy?.power ?: 0.0 else 0.0 }
                     val offline = visible.count { !it.online }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -3,6 +3,24 @@
 Mudanças do MyHome. A versão fica no arquivo `VERSION`; ao mudar no `main`, o workflow
 **Release** publica o release `vX.Y.Z` com as notas da seção correspondente e a imagem Docker.
 
+## [1.3.0] - 2026-12-18
+
+### Adicionado
+
+- **LG ThinQ**: eletrodomésticos LG da conta do app LG ThinQ, pela API oficial da LG (ThinQ Connect) com o
+  token pessoal informado em **Configurações › LG ThinQ** (o token nunca volta para a página).
+  - O MyHome lê o perfil de cada aparelho e monta medidas e controles a partir dele, sem depender do modelo:
+    liga/desliga, modos, temperatura desejada, ventilação, opções de ligar/desligar e números com faixa.
+  - Cartão na Visão geral com ícone do tipo (ar-condicionado, lavadora, geladeira…) e resumo
+    (`Ligado · Refrigerar · 27,5°C`, `Em funcionamento · 35 min`).
+  - Liga/desliga pelo mesmo caminho dos Tasmota: cartões, app e **agendamentos**.
+  - Temperaturas e tempos no histórico; ligou/desligou, mudança de estado e porta no diário, com quem mandou.
+  - Estado lido a cada 2 minutos e logo depois de cada comando; aparelho sem internet fica offline; limite de
+    chamadas da LG espera 15 minutos antes de tentar de novo.
+- API: `POST /api/devices/<id>/property` e os campos `icon`, `type_name`, `status` e `properties` dos aparelhos
+  LG ([docs/API.md](docs/API.md)).
+- App Android: aparelhos LG na Visão geral e controles na página do aparelho.
+
 ## [1.2.0] - 2026-12-18
 
 ### Adicionado

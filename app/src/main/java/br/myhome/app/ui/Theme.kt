@@ -5,7 +5,19 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AcUnit
+import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Checkroom
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Countertops
+import androidx.compose.material.icons.filled.Dry
+import androidx.compose.material.icons.filled.Kitchen
+import androidx.compose.material.icons.filled.LocalLaundryService
+import androidx.compose.material.icons.filled.Microwave
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Toys
+import androidx.compose.material.icons.filled.Whatshot
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Power
@@ -57,6 +69,7 @@ val SwitchOn = BrandBlue
 val SensorGray = Color(0xFF5B7083)
 val EnergyOrange = Color(0xFFEF8A17)
 val ShutterPurple = Color(0xFF7B61FF)
+val ApplianceTeal = Color(0xFF00897B)
 
 @Composable
 fun MyHomeTheme(content: @Composable () -> Unit) {
@@ -108,7 +121,19 @@ fun iconFor(name: String): ImageVector = when (name) {
     "water" -> Icons.Filled.WaterDrop
     "flash" -> Icons.Filled.Bolt
     "brightness" -> Icons.Filled.WbSunny
-    "devices" -> Icons.Filled.Devices
+    "devices", "appliance" -> Icons.Filled.Devices
+    "washer" -> Icons.Filled.LocalLaundryService
+    "dryer", "tumble-dryer" -> Icons.Filled.Dry
+    "fridge" -> Icons.Filled.Kitchen
+    "air-conditioner" -> Icons.Filled.AcUnit
+    "air-purifier", "humidifier" -> Icons.Filled.Air
+    "fan", "ceiling-fan" -> Icons.Filled.Toys
+    "dishwasher", "stove" -> Icons.Filled.Countertops
+    "microwave" -> Icons.Filled.Microwave
+    "robot-vacuum" -> Icons.Filled.CleaningServices
+    "water-boiler" -> Icons.Filled.Whatshot
+    "hanger" -> Icons.Filled.Checkroom
+    "timer" -> Icons.Filled.Timer
     else -> Icons.Filled.Speed
 }
 
@@ -117,6 +142,7 @@ fun entityColor(kind: String, on: Boolean, online: Boolean, muted: Color): Color
     !online -> muted
     kind == "light" && on -> LightOn
     kind == "switch" && on -> SwitchOn
+    kind == "appliance" && on -> ApplianceTeal
     kind == "energy" -> EnergyOrange
     kind == "shutter" -> ShutterPurple
     kind == "sensor" -> SensorGray

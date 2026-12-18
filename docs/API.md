@@ -47,14 +47,14 @@ Cada aparelho:
 | Campo | Tipo | Descrição |
 |---|---|---|
 | `id` | int | identificador no MyHome |
-| `topic` | str | tópico MQTT do Tasmota (`http-<ip>` para aparelhos só por HTTP) |
+| `topic` | str | tópico MQTT do Tasmota (`http-<ip>` para aparelhos só por HTTP, `thinq-<id>` para LG ThinQ) |
 | `name` | str | nome dado no MyHome ou, sem ele, o do Tasmota |
-| `kind` | str | `light`, `switch`, `shutter` ou `sensor` (para escolher o ícone) |
+| `kind` | str | `light`, `switch`, `shutter`, `sensor` ou `appliance` (LG ThinQ) |
 | `room_id`, `room` | int/null, str | cômodo |
 | `hidden` | bool | fora da Visão geral |
 | `online` | bool | online (LWT do MQTT ou resposta HTTP) |
 | `last_seen` | str/null | última mensagem recebida |
-| `source` | str | `mqtt` ou `http` |
+| `source` | str | `mqtt`, `http` ou `thinq` |
 | `ip`, `mac`, `model`, `firmware`, `hostname`, `web_url` | str | informações do aparelho |
 | `relays` | lista | `{"index": 1, "name": "Abajur", "type": "relay"\|"light"\|"shutter", "state": "ON"\|"OFF"\|null}` |
 | `light` | obj/null | `{"caps": ["dimmer","color","ct","white"], "relay": 1, "dimmer": 60, "color": "FF8000", "ct": 300, "hsb": [30,100,60], "white": 0}` |
@@ -63,6 +63,28 @@ Cada aparelho:
 | `energy` | obj/null | `{"power", "today", "yesterday", "total", "voltage", "current", "factor"}` (W, kWh, V, A) |
 | `wifi` | obj/null | `{"rssi": 82, "signal": -59, "ssid": "Casa"}` |
 | `uptime` | str | tempo ligado no formato do Tasmota (`2T03:04:05`) |
+
+Aparelhos **LG ThinQ** (`source: "thinq"`, `kind: "appliance"`) usam os mesmos campos e mais:
+
+| Campo | Tipo | Descrição |
+|---|---|---|
+| `icon` | str | `air-conditioner`, `washer`, `dryer`, `fridge`, `dishwasher`, `robot-vacuum`, `air-purifier`… (ou `appliance`) |
+| `type_name` | str | tipo em português (`Ar-condicionado`, `Lavadora`…) |
+| `status` | str | resumo para o cartão (`Ligado · Refrigerar · 27,5°C`, `Em funcionamento · 35 min`) |
+| `properties` | lista | propriedades do aparelho, lidas do perfil da LG (abaixo) |
+
+`relays` tem o relé `1` quando o aparelho liga e desliga pela API (ar-condicionado, purificador…): `power`
+liga e desliga como num Tasmota, inclusive nos agendamentos. Medidas numéricas só de leitura (temperatura,
+tempo restante…) vão para `sensors` e para o histórico. As demais vão para `properties`:
+
+```json
+{"id": "airConJobMode.currentJobMode", "name": "Modo", "type": "enum", "writable": true, "unit": "",
+ "value": "COOL", "text": "Refrigerar",
+ "options": [{"value": "COOL", "label": "Refrigerar"}, {"value": "AIR_DRY", "label": "Desumidificar"}]}
+```
+
+`type` é `enum` (com `options`), `boolean`, `range` (com `min`, `max`, `step`), `number`, `string` ou
+`duration` (minutos). `text` é o valor pronto para mostrar.
 
 ### `GET /api/devices/<id>`
 
@@ -84,12 +106,17 @@ Todos os campos são opcionais; `room_id: null` tira do cômodo. Devolve o apare
 | `POST /api/devices/<id>/light` | `{"dimmer": 0-100, "color": "RRGGBB", "ct": 153-500, "white": 0-100}` (qualquer um) | `Dimmer`, `Color #RRGGBB`, `CT`, `White` |
 | `POST /api/devices/<id>/shutter` | `{"index": 1, "position": 0-100}` ou `{"index": 1, "action": "open"\|"close"\|"stop"}` | `ShutterPosition<n>`, `ShutterOpen<n>`… |
 | `POST /api/devices/<id>/command` | `{"command": "TelePeriod", "value": "60"}` ou `{"command": "TelePeriod 60"}` | o comando informado |
-| `POST /api/devices/<id>/refresh` | — | pede `Status 0` (MQTT) ou consulta o aparelho (HTTP) |
+| `POST /api/devices/<id>/property` | `{"id": "temperature.targetTemperature", "value": 23}` (só LG ThinQ, propriedades com `writable`) | controle da LG ThinQ |
+| `POST /api/devices/<id>/refresh` | — | pede `Status 0` (MQTT) ou consulta o aparelho (HTTP ou LG) |
 
 A resposta `{"ok": true}` quer dizer que o comando foi enviado; o novo estado chega pelo evento `device`
 (ou por `GET /api/devices/<id>`). Em `command`, o **usuário** só pode mandar comandos de controle
 (`POWER`, `Dimmer`, `Color`, `HSBColor`, `CT`, `White`, `Fade`, `Speed`, `Scheme`, `Shutter*`); o
-**administrador** pode mandar qualquer comando (inclusive `Backlog`).
+**administrador** pode mandar qualquer comando (inclusive `Backlog`). Aparelhos LG só aceitam `POWER`.
+
+Em `property`, o valor é conferido com o perfil do aparelho (opção existente, faixa e passo): valor inválido
+devolve `400`; recusa da LG (aparelho desligado, controle remoto desativado no aparelho, limite de chamadas)
+devolve `502` com o motivo em `error`.
 
 ### `GET /api/devices/<id>/history`
 

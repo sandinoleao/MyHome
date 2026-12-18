@@ -33,6 +33,44 @@ class ModelTest {
          "wifi": null, "uptime": ""}
     """.trimIndent()
 
+    private val ac = """
+        {"id": 9, "topic": "thinq-abc", "name": "Ar do quarto", "kind": "appliance", "room_id": null, "room": "",
+         "hidden": false, "online": true, "last_seen": null, "source": "thinq", "ip": "", "mac": "", "model": "S4-W12",
+         "firmware": "", "hostname": "", "web_url": "", "relays": [{"index": 1, "type": "relay", "name": "Ar do quarto", "state": "ON"}],
+         "light": null, "shutters": {}, "sensors": [{"key": "temperature.currentTemperatureC", "name": "Temperatura atual",
+         "unit": "°C", "value": 27.5, "icon": "thermometer", "source": ""}], "energy": null, "wifi": null, "uptime": "",
+         "icon": "air-conditioner", "type_name": "Ar-condicionado", "status": "Ligado · Refrigerar · 27,5°C",
+         "properties": [
+           {"id": "airConJobMode.currentJobMode", "name": "Modo", "type": "enum", "writable": true, "unit": "", "value": "COOL",
+            "text": "Refrigerar", "options": [{"value": "COOL", "label": "Refrigerar"}, {"value": "FAN", "label": "Ventilar"}]},
+           {"id": "temperature.targetTemperatureC", "name": "Temperatura desejada", "type": "range", "writable": true,
+            "unit": "°C", "value": 23, "text": "23°C", "min": 18, "max": 30, "step": 0.5},
+           {"id": "error", "name": "Erro", "type": "enum", "writable": false, "unit": "", "value": null, "text": ""}]}
+    """.trimIndent()
+
+    @Test fun parsesThinqAppliance() {
+        val d = Json.device(JSONObject(ac))
+        assertEquals("air-conditioner", d.icon)
+        assertEquals("Ar-condicionado", d.typeName)
+        assertEquals(3, d.properties.size)
+        val mode = d.properties[0]
+        assertEquals("COOL", mode.value)
+        assertEquals("Ventilar", mode.options!![1].label)
+        val t = d.properties[1]
+        assertEquals(18.0, t.min!!, 0.0)
+        assertEquals(0.5, t.step!!, 0.0)
+        assertNull(d.properties[2].value)
+        assertNull(d.properties[2].options)
+        val e = entities(d).single()
+        assertEquals("appliance", e.kind)
+        assertEquals("Ligado · Refrigerar · 27,5°C", e.state)
+        assertTrue(e.on)
+        assertEquals(1, e.relay)
+        assertEquals(23.5, br.myhome.app.ui.propSnap(23.4, 18.0, 0.5), 1e-9)
+        assertEquals(24L, br.myhome.app.ui.propValue(24.0))
+        assertEquals(23.5, br.myhome.app.ui.propValue(23.5))
+    }
+
     @Test fun parsesDevice() {
         val d = Json.device(JSONObject(lamp))
         assertEquals(3, d.id)

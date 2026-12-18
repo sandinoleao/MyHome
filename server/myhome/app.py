@@ -7,6 +7,7 @@ import queue
 import re
 import secrets
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from zoneinfo import ZoneInfo
@@ -18,10 +19,11 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from . import db, scheduler
 from . import tasmota as tm
+from . import thinq as lg
 from .hub import Hub
 from .icons import ICONS, svg
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 USERNAME = re.compile(r"^[A-Za-z0-9._-]{2,32}$")
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -62,13 +64,14 @@ def create_app(config: dict | None = None) -> Flask:
         app.secret_key = _secret_key(conn)
         _ensure_admin(app, conn)
         broker = load_broker(conn)
+        thinq_cfg = load_thinq(conn)
 
     tz = ZoneInfo(app.config["TIMEZONE"])
     hub = Hub(app.config["DATABASE"], mqtt={
         **broker, "client_id": app.config["MQTT_CLIENT_ID"],
         "discovery_prefix": app.config["DISCOVERY_PREFIX"], "group_topic": app.config["GROUP_TOPIC"],
     }, history_days=app.config["HISTORY_DAYS"], publish=app.config.get("MQTT_PUBLISH"),
-        http_get=app.config.get("HTTP_GET"))
+        http_get=app.config.get("HTTP_GET"), thinq=thinq_cfg, thinq_http=app.config.get("THINQ_HTTP"))
     app.extensions["myhome_hub"] = hub
     if app.config["START_HUB"]:
         hub.start()
@@ -234,12 +237,17 @@ def create_app(config: dict | None = None) -> Flask:
     def history_keys(device_id: int) -> list[dict]:
         keys = [r["key"] for r in get_db().execute(
             "SELECT DISTINCT key FROM history WHERE device_id = ?", (device_id,))]
-        dev = hub.get_public(device_id) or {"relays": []}
+        dev = hub.get_public(device_id) or {"relays": [], "sensors": []}
         relay_names = {f"POWER{r['index']}": r["name"] for r in dev["relays"]}
+        known = {s_["key"]: s_ for s_ in dev.get("sensors", [])}
         out = []
         for k in sorted(keys, key=lambda k: (k.startswith("POWER"), tm.sensor_order(k))):
             if k.startswith("POWER"):
                 out.append({"key": k, "name": relay_names.get(k, k), "unit": "", "step": True})
+            elif dev.get("source") == "thinq":
+                s_ = known.get(k)
+                if s_:
+                    out.append({"key": k, "name": s_["name"], "unit": s_["unit"], "step": False})
             else:
                 name, unit = tm.sensor_label(k)
                 source = k.split(".")[0] if "." in k else ""
@@ -537,6 +545,36 @@ def create_app(config: dict | None = None) -> Flask:
             else:
                 flash(f"Broker salvo. Ainda sem conexão com {host}:{port_text}"
                       + (f" ({hub.last_error})." if hub.last_error else "; o MyHome segue tentando."))
+        return redirect(url_for("settings"))
+
+    @app.post("/configuracoes/lg")
+    @admin_required
+    def save_thinq():
+        f = request.form
+        country = (f.get("country") or "BR").strip().upper()
+        if not re.fullmatch(r"[A-Z]{2}", country):
+            flash("País inválido: use a sigla de duas letras (ex.: BR).")
+            return redirect(url_for("settings"))
+        token = hub.thinq_cfg["token"]
+        if f.get("remove"):
+            token = ""
+        elif (f.get("token") or "").strip():
+            token = f.get("token").strip()
+            if not re.fullmatch(r"[A-Za-z0-9._~+/=-]{10,4096}", token):
+                flash("Token inválido: copie o token pessoal inteiro do site da LG.")
+                return redirect(url_for("settings"))
+        conn = get_db()
+        _set(conn, "thinq_token", token)
+        _set(conn, "thinq_country", country)
+        conn.commit()
+        hub.thinq_configure(token, country, hub.thinq_cfg["client_id"])
+        if not token:
+            flash("LG ThinQ desligado. Os aparelhos LG ficam na lista até você apagá-los.")
+        elif hub.thinq_sync(force_list=True):
+            n = len([d for d in hub.thinq_devices() if not d["info"].get("removed")])
+            flash(f"LG ThinQ conectado: {n} aparelho{'s' if n != 1 else ''} encontrado{'s' if n != 1 else ''}.")
+        else:
+            flash(f"Token salvo, mas a LG respondeu: {hub.thinq_error or 'erro desconhecido'}.")
         return redirect(url_for("settings"))
 
     @app.post("/comodos")
@@ -870,11 +908,37 @@ def create_app(config: dict | None = None) -> Flask:
             command, value = command.split(" ", 1)
         return command_result(device_id, [(command, value)])
 
+    @app.post("/api/devices/<int:device_id>/property")
+    @api_auth()
+    def api_property(device_id):
+        """Muda uma propriedade de um aparelho LG ThinQ: {"id": "<propriedade>", "value": ...}."""
+        dev = device_or_404(device_id)
+        data = body()
+        prop = str(data.get("id", ""))
+        if dev["source"] != "thinq":
+            return jsonify(error="só aparelhos LG ThinQ têm propriedades"), 400
+        spec = next((s for s in hub.devices[device_id]["info"].get("specs") or [] if s["id"] == prop), None)
+        if spec is None:
+            return jsonify(error="propriedade desconhecida"), 400
+        try:
+            lg.check_value(spec, data.get("value"))
+        except ValueError as e:
+            return jsonify(error=str(e)), 400
+        ok, err = hub.thinq_set(device_id, prop, data.get("value"), who=who())
+        if not ok:
+            return jsonify(error=err), 502
+        return jsonify(ok=True)
+
     @app.post("/api/devices/<int:device_id>/refresh")
     @api_auth()
     def api_refresh(device_id):
         dev = device_or_404(device_id)
-        if dev["source"] == "http":
+        if dev["source"] == "thinq":
+            try:
+                hub.thinq_poll(device_id)
+            except Exception as e:
+                return jsonify(error=f"LG: {e}"), 502
+        elif dev["source"] == "http":
             hub.poll_http(device_id)
         else:
             with hub.lock:
@@ -1069,6 +1133,26 @@ def load_broker(conn) -> dict:
     port = rows.get("mqtt_port", "1883")
     return {"host": rows.get("mqtt_host", ""), "port": int(port) if port.isdigit() else 1883,
             "user": rows.get("mqtt_user", ""), "password": rows.get("mqtt_password", "")}
+
+
+THINQ_KEYS = {"token": "thinq_token", "country": "thinq_country", "client_id": "thinq_client_id"}
+
+
+def _set(conn, key: str, value: str) -> None:
+    conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
+                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+
+
+def load_thinq(conn) -> dict:
+    """Token pessoal da LG ThinQ, país da conta e o id do cliente (gerado uma vez e mantido)."""
+    rows = {r["key"]: r["value"] for r in conn.execute(
+        "SELECT key, value FROM settings WHERE key IN (?, ?, ?)", tuple(THINQ_KEYS.values()))}
+    client_id = rows.get("thinq_client_id")
+    if not client_id:
+        client_id = f"myhome-{uuid.uuid4()}"
+        _set(conn, "thinq_client_id", client_id)
+        conn.commit()
+    return {"token": rows.get("thinq_token", ""), "country": rows.get("thinq_country", "BR"), "client_id": client_id}
 
 
 def save_broker_settings(conn, host: str, port: int, user: str, password: str) -> None:

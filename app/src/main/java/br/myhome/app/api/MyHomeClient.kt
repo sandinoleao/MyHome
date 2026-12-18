@@ -58,6 +58,11 @@ class MyHomeClient(baseUrl: String, private val apiKey: String = "") {
         call("POST", "/api/devices/$id/shutter", body)
     }
 
+    /** Muda uma propriedade de um aparelho LG ThinQ (valor como o servidor mostra: texto, número ou booleano). */
+    fun setProperty(id: Int, property: String, value: Any) {
+        call("POST", "/api/devices/$id/property", JSONObject().put("id", property).put("value", value))
+    }
+
     fun command(id: Int, command: String) {
         call("POST", "/api/devices/$id/command", JSONObject().put("command", command))
     }

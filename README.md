@@ -64,6 +64,22 @@ O MyHome e o Home Assistant podem usar o mesmo broker e os mesmos aparelhos ao m
 leem as mesmas mensagens e mandam comandos pelos mesmos tópicos, então um vê o que o outro faz.
 A ideia é migrar aos poucos e, no futuro, desligar a integração Tasmota do Home Assistant.
 
+## Eletrodomésticos LG (ThinQ)
+
+O MyHome também lê e controla os aparelhos LG da conta do app **LG ThinQ** (ar-condicionado, lavadora,
+secadora, geladeira, lava-louças, purificador, robô aspirador…) pela API oficial da LG (ThinQ Connect):
+
+1. Em [connect-pat.lgthinq.com](https://connect-pat.lgthinq.com), entre com a conta do app LG ThinQ, clique
+   em **Add new token**, marque todas as permissões e copie o token.
+2. No MyHome, em **Configurações › LG ThinQ**, cole o token, confira o país (`BR`) e salve.
+
+Os aparelhos aparecem em **Dispositivos** e na **Visão geral** com um resumo (ex.: `Em funcionamento · 35 min`).
+O MyHome lê o "perfil" de cada aparelho e monta as medidas e os controles a partir dele: liga/desliga (que
+também funciona nos agendamentos), modos, temperatura desejada, ventilação etc. Temperaturas e tempos vão para
+o histórico, e mudanças de estado (ligou, terminou, porta aberta) vão para o diário. O estado é lido da nuvem
+da LG a cada 2 minutos e logo depois de cada comando. Alguns aparelhos (como lavadoras) só aceitam comandos
+com o **controle remoto** ativado no próprio aparelho.
+
 ## Servidor (Docker)
 
 ```bash
@@ -135,6 +151,7 @@ MyHome/
 │   │   ├── app.py           páginas, login, papéis e API
 │   │   ├── hub.py           MQTT, estado dos aparelhos, HTTP, histórico, diário, eventos
 │   │   ├── tasmota.py       interpretação das mensagens e validação de comandos
+│   │   ├── thinq.py         LG ThinQ: API oficial e leitura dos perfis dos aparelhos
 │   │   ├── scheduler.py     agendamentos
 │   │   ├── db.py            banco SQLite
 │   │   ├── templates/       páginas (Jinja)

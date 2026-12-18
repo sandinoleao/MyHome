@@ -111,5 +111,6 @@ fun deviceIcon(d: Device): String = when (d.kind) {
     "switch" -> "plug"
     "shutter" -> "shutter"
     "sensor" -> d.sensors.firstOrNull()?.icon ?: "devices"
+    "appliance" -> d.icon.ifBlank { "appliance" }
     else -> "devices"
 }

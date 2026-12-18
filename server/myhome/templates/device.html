@@ -63,12 +63,14 @@
     <button class="primary">Salvar</button>
   </form>
   <div class="stack">
+    {% if dev.source != "thinq" %}
     <div class="card">
       <h3>{{ icon('console', 20) }}Console</h3>
       <p class="muted">Envia qualquer comando do Tasmota (ex.: <code class="cmd">Status 0</code>, <code class="cmd">TelePeriod 60</code>, <code class="cmd">SetOption19 0</code>). As respostas aparecem abaixo.</p>
       <form class="inline" id="console" style="margin:0"><input placeholder="Comando" autocomplete="off" spellcheck="false"><button class="primary">Enviar</button></form>
       <div class="console-out" id="console-out"></div>
     </div>
+    {% endif %}
     <div class="card">
       <h3>Remover</h3>
       <p class="muted">Ignorar esconde o aparelho em todo o MyHome e descarta as mensagens dele (dá para restaurar em Dispositivos). Apagar remove histórico e agendamentos; se ele continuar enviando mensagens, volta a aparecer.</p>

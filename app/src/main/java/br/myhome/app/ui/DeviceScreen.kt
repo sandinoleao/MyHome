@@ -69,6 +69,7 @@ import br.myhome.app.api.History
 import br.myhome.app.api.HistoryKey
 import br.myhome.app.api.LogEntry
 import br.myhome.app.api.MyHomeClient
+import br.myhome.app.api.Property
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -126,8 +127,8 @@ fun DeviceScreen(app: MyHomeApp, id: Int, onBack: () -> Unit) {
             }
             LazyColumn(contentPadding = ListPadding, verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
                 item { StatusLine(dev) }
-                if (dev.relays.isNotEmpty() || dev.shutters.isNotEmpty()) item { Controls(dev, send) }
-                if (dev.sensors.isNotEmpty()) item { Sensors(dev) }
+                if (dev.relays.isNotEmpty() || dev.shutters.isNotEmpty() || dev.properties.any { it.writable }) item { Controls(dev, send) }
+                if (dev.sensors.isNotEmpty() || dev.properties.any { !it.writable }) item { Sensors(dev) }
                 item { HistoryCard(app, dev) }
                 item { Info(dev) }
                 item { RecentLog(app, dev) }
@@ -144,7 +145,7 @@ private fun StatusLine(d: Device) {
         val parts = listOfNotNull(
             if (d.online) "Online" else "Offline · visto ${ago(d.lastSeen)}",
             d.room.takeIf { it.isNotBlank() },
-            if (d.source == "http") "HTTP" else "MQTT",
+            when (d.source) { "http" -> "HTTP"; "thinq" -> "LG ThinQ"; else -> "MQTT" },
         )
         Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -168,8 +169,9 @@ private fun Controls(d: Device, send: ((MyHomeClient) -> Unit) -> Unit) {
         for (r in d.relays) {
             val light = d.relayIsLight(r)
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                val color = entityColor(if (light) "light" else "switch", r.on, d.online, muted)
-                Icon(iconFor(if (light) "lightbulb" else "plug"), null, tint = color)
+                val lg = d.source == "thinq"
+                val color = entityColor(if (lg) "appliance" else if (light) "light" else "switch", r.on, d.online, muted)
+                Icon(iconFor(if (lg) d.icon else if (light) "lightbulb" else "plug"), null, tint = color)
                 Spacer(Modifier.width(12.dp))
                 Text(r.name, Modifier.weight(1f))
                 Switch(r.on, enabled = d.online, onCheckedChange = { on -> send { it.power(d.id, r.index, if (on) "ON" else "OFF") } })
@@ -177,6 +179,10 @@ private fun Controls(d: Device, send: ((MyHomeClient) -> Unit) -> Unit) {
         }
         val l = d.light
         if (l != null) LightControls(d, l, send)
+        d.properties.filter { it.writable }.forEachIndexed { i, p ->
+            if (i > 0 || d.relays.isNotEmpty()) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            PropertyControl(d, p, send)
+        }
         for ((idx, pos) in d.shutters) {
             if (d.relays.isNotEmpty() || idx > 1) HorizontalDivider(Modifier.padding(vertical = 6.dp))
             Text(if (d.shutters.size > 1) "Persiana $idx" else "Persiana", style = MaterialTheme.typography.bodyMedium)
@@ -201,6 +207,71 @@ private fun Controls(d: Device, send: ((MyHomeClient) -> Unit) -> Unit) {
         }
     }
 }
+
+/** Controle de uma propriedade LG: lista, chave, faixa (slider) ou número. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PropertyControl(d: Device, p: Property, send: ((MyHomeClient) -> Unit) -> Unit) {
+    val options = p.options
+    when {
+        p.type == "boolean" -> Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(p.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Switch(p.value == true, enabled = d.online, onCheckedChange = { on -> send { it.setProperty(d.id, p.id, on) } })
+        }
+        options != null && options.isNotEmpty() -> {
+            var expanded by remember { mutableStateOf(false) }
+            Text(p.name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp, bottom = 4.dp))
+            ExposedDropdownMenuBox(expanded, { if (d.online) expanded = it }) {
+                OutlinedTextField(
+                    options.firstOrNull { it.value == p.value }?.label ?: p.text, {}, readOnly = true, singleLine = true,
+                    enabled = d.online, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+                    modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                )
+                androidx.compose.material3.DropdownMenu(expanded, { expanded = false }) {
+                    for (o in options) DropdownMenuItem(text = { Text(o.label) }, onClick = {
+                        expanded = false
+                        if (o.value != p.value) send { it.setProperty(d.id, p.id, o.value) }
+                    })
+                }
+            }
+        }
+        p.type == "range" && p.min != null && p.max != null && p.max > p.min -> {
+            val step = (p.step ?: 1.0).takeIf { it > 0 } ?: 1.0
+            val current = (p.value as? Number)?.toDouble() ?: p.min
+            var v by remember(current) { mutableFloatStateOf(current.toFloat()) }
+            val snapped = propSnap(v.toDouble(), p.min, step)
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                Text(p.name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Text(propNumber(snapped, p.unit), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            val steps = (((p.max - p.min) / step).roundToInt() - 1).coerceIn(0, 200)
+            Slider(v, { v = it }, valueRange = p.min.toFloat()..p.max.toFloat(), steps = steps, enabled = d.online,
+                onValueChangeFinished = {
+                    val n = propSnap(v.toDouble(), p.min, step)
+                    if (n != current) send { it.setProperty(d.id, p.id, propValue(n)) }
+                })
+        }
+        else -> Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            var text by remember(p.value) { mutableStateOf(p.value?.let { if (it is Number) propValue(it.toDouble()).toString() else it.toString() } ?: "") }
+            Text(p.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            OutlinedTextField(text, { text = it }, singleLine = true, enabled = d.online, modifier = Modifier.width(120.dp),
+                suffix = if (p.unit.isNotBlank()) ({ Text(p.unit) }) else null)
+            androidx.compose.material3.TextButton(enabled = d.online, onClick = {
+                val n = text.replace(',', '.').toDoubleOrNull()
+                val value: Any = if (p.type == "range" || p.type == "number") n?.let { propValue(it) } ?: return@TextButton else text
+                send { it.setProperty(d.id, p.id, value) }
+            }) { Text("OK") }
+        }
+    }
+}
+
+/** Arredonda ao passo da faixa (ex.: 18 a 30 de 0,5 em 0,5). */
+fun propSnap(v: Double, min: Double, step: Double): Double = min + Math.round((v - min) / step) * step
+
+/** Número inteiro vai como inteiro para a LG ("24", não "24.0"). */
+fun propValue(n: Double): Number = if (n == Math.floor(n) && kotlin.math.abs(n) < 1e9) n.toLong() else n
+
+fun propNumber(n: Double, unit: String): String = nf(n, if (n == Math.floor(n)) 0 else 1) + unit
 
 private val SWATCHES = listOf("FF0000", "FF8000", "FFD000", "00C000", "00C0FF", "0040FF", "8000FF", "FF00A0", "FFFFFF")
 
@@ -275,7 +346,7 @@ fun hexToHue(hex: String): Float? {
 
 @Composable
 private fun Sensors(d: Device) {
-    Section("Medidas") {
+    Section(if (d.source == "thinq") "Estado" else "Medidas") {
         d.sensors.forEachIndexed { i, s ->
             if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -283,6 +354,14 @@ private fun Sensors(d: Device) {
                 Spacer(Modifier.width(12.dp))
                 Text(s.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                 Text(formatSensor(s.value, s.unit), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        // Propriedades LG só de leitura (estado, porta, filtro…)
+        d.properties.filter { !it.writable }.forEachIndexed { i, p ->
+            if (i > 0 || d.sensors.isNotEmpty()) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(p.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Text(p.text.ifBlank { "—" }, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
             }
         }
     }
@@ -343,7 +422,7 @@ private fun HistoryCard(app: MyHomeApp, d: Device) {
 @Composable
 private fun Info(d: Device) {
     val rows = listOfNotNull(
-        "Modelo" to d.model, "Firmware" to d.firmware, "Tópico" to d.topic, "IP" to d.ip, "MAC" to d.mac,
+        "Tipo" to d.typeName, "Modelo" to d.model, "Firmware" to d.firmware, if (d.source == "thinq") null else "Tópico" to d.topic, "IP" to d.ip, "MAC" to d.mac,
         "Nome de rede" to d.hostname,
         d.wifi?.let { w -> "Wi-Fi" to listOfNotNull(w.ssid.ifBlank { null }, w.signal?.let { "$it dBm" }, w.rssi?.let { "$it%" }).joinToString(" · ") },
         "Ligado há" to formatUptime(d.uptime),

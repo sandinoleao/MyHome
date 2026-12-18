@@ -373,3 +373,173 @@ def test_broker_settings(client, hub, app, tmp_path, sent):
     r = other.post("/configuracoes/broker", data={"csrf": csrf(other, "/"), "host": "evil", "port": "1883"})
     assert r.status_code == 403
     assert hub.cfg["host"] == "broker.local"
+
+
+# ---------------------------------------------------------------------- LG ThinQ (API simulada)
+
+AC_PROFILE = {"property": {
+    "airConJobMode": {"currentJobMode": {"type": "enum", "mode": ["r", "w"],
+                                         "value": {"r": ["COOL", "AIR_DRY", "FAN"], "w": ["COOL", "AIR_DRY", "FAN"]}}},
+    "operation": {"airConOperationMode": {"type": "enum", "mode": ["r", "w"],
+                                          "value": {"r": ["POWER_ON", "POWER_OFF"], "w": ["POWER_ON", "POWER_OFF"]}}},
+    "temperature": {"currentTemperature": {"type": "number", "mode": ["r"]},
+                    "targetTemperature": {"type": "range", "mode": ["r", "w"],
+                                          "value": {"r": {"min": 16, "max": 30, "step": 1}, "w": {"min": 16, "max": 30, "step": 1}}},
+                    "unit": {"type": "enum", "mode": ["r"], "value": {"r": ["C", "F"]}}},
+    "airFlow": {"windStrength": {"type": "enum", "mode": ["r", "w"], "value": {"r": ["LOW", "MID", "HIGH"], "w": ["LOW", "MID", "HIGH"]}}},
+    "timer": {"relativeHourToStop": {"type": "number", "mode": ["r"]}, "relativeMinuteToStop": {"type": "number", "mode": ["r"]}},
+}}
+WASHER_PROFILE = {"property": [{"location": {"locationName": "MAIN"},
+    "runState": {"currentState": {"type": "enum", "mode": ["r"], "value": {"r": ["POWER_OFF", "RUNNING", "END"]}}},
+    "remoteControlEnable": {"remoteControlEnabled": {"type": "boolean", "mode": ["r"], "value": {"r": [True, False]}}},
+    "timer": {"remainHour": {"type": "number", "mode": ["r"]}, "remainMinute": {"type": "number", "mode": ["r"]}}}]}
+
+
+class FakeLG:
+    def __init__(self):
+        self.calls = []
+        self.ac = {"airConJobMode": {"currentJobMode": "COOL"}, "operation": {"airConOperationMode": "POWER_OFF"},
+                   "temperature": {"currentTemperature": 27.5, "targetTemperature": 23, "unit": "C"},
+                   "airFlow": {"windStrength": "MID"}, "timer": {"relativeHourToStop": 0, "relativeMinuteToStop": 0}}
+        self.washer = [{"location": {"locationName": "MAIN"}, "runState": {"currentState": "RUNNING"},
+                        "remoteControlEnable": {"remoteControlEnabled": False}, "timer": {"remainHour": 0, "remainMinute": 35}}]
+        self.washer_online = True
+
+    def __call__(self, method, url, headers, body):
+        self.calls.append((method, url, headers, json.loads(body) if body else None))
+        assert url.startswith("https://api-aic.lgthinq.com/")
+        assert headers["Authorization"] == "Bearer tok-1234567890" and headers["x-country"] == "BR"
+        assert headers["x-api-key"] and headers["x-client-id"].startswith("myhome-")
+        path = url.split(".com/", 1)[1]
+        ok = lambda r: (200, json.dumps({"messageId": "x", "response": r}).encode())
+        if path == "devices":
+            return ok([{"deviceId": "ac1", "deviceInfo": {"deviceType": "DEVICE_AIR_CONDITIONER", "modelName": "S4-W12", "alias": "Ar do quarto"}},
+                       {"deviceId": "wm1", "deviceInfo": {"deviceType": "DEVICE_WASHER", "modelName": "WD11", "alias": "Lavadora"}}])
+        if path == "devices/ac1/profile":
+            return ok(AC_PROFILE)
+        if path == "devices/wm1/profile":
+            return ok(WASHER_PROFILE)
+        if path == "devices/ac1/state":
+            return ok(self.ac)
+        if path == "devices/wm1/state":
+            if not self.washer_online:
+                return 400, json.dumps({"error": {"code": "1222", "message": "Not connected device"}}).encode()
+            return ok(self.washer)
+        if path == "devices/ac1/control" and method == "POST":
+            assert headers["x-conditional-control"] == "true"
+            payload = json.loads(body)
+            for res, props in payload.items():
+                self.ac.setdefault(res, {}).update(props)
+            return ok({})
+        return 404, b'{"error": {"code": "1000", "message": "not found"}}'
+
+
+@pytest.fixture
+def lgfake():
+    return FakeLG()
+
+
+@pytest.fixture
+def lgapp(tmp_path, sent, lgfake):
+    return create_app({"DATABASE": str(tmp_path / "lg.db"), "INITIAL_USER": "ana", "INITIAL_PASSWORD": "segredo123",
+                       "TIMEZONE": "America/Sao_Paulo", "START_HUB": False, "THINQ_HTTP": lgfake,
+                       "MQTT_PUBLISH": lambda topic, payload: sent.append((topic, payload))})
+
+
+def test_thinq_parse_profile():
+    from myhome import thinq as lg
+    specs = {s["id"]: s for s in lg.parse_profile(AC_PROFILE)}
+    assert "temperature.unit" not in specs
+    assert specs["timer.relativeToStop"]["type"] == "duration"
+    assert specs["temperature.targetTemperature"]["min"] == 16 and specs["temperature.targetTemperature"]["unit"] == "°C"
+    assert lg.power_spec(list(specs.values()))["id"] == "operation.airConOperationMode"
+    w = {s["id"]: s for s in lg.parse_profile(WASHER_PROFILE)}
+    assert w["runState@MAIN.currentState"]["name"] == "Estado"  # um local só: sem o nome do local
+    values = lg.parse_state([{"location": {"locationName": "MAIN"}, "timer": {"remainHour": 1, "remainMinute": 5}}], list(w.values()))
+    assert values["timer@MAIN.remain"] == 65
+    assert lg.format_value(w["timer@MAIN.remain"], 65) == "1 h 05 min"
+    assert lg.control_payload({"resource": "temperatureInUnits", "location": "FRIDGE", "key": "targetTemperatureC"}, 3) == \
+        {"temperatureInUnits": {"locationName": "FRIDGE", "targetTemperatureC": 3}}
+    assert lg.region("BR") == "aic" and lg.region("KR") == "kic" and lg.region("DE") == "eic"
+    with pytest.raises(ValueError):
+        lg.check_value(specs["temperature.targetTemperature"], 40)
+    with pytest.raises(ValueError):
+        lg.check_value(specs["airConJobMode.currentJobMode"], "HEAT")
+    with pytest.raises(ValueError):
+        lg.check_value(specs["temperature.currentTemperature"], 20)
+
+
+def test_thinq_settings_and_devices(lgapp, lgfake, sent):
+    hub = lgapp.extensions["myhome_hub"]
+    hub.THINQ_AFTER_CONTROL = 3600  # sem releitura automática no teste
+    client = lgapp.test_client()
+    login(client)
+    r = client.post("/configuracoes/lg", data={"csrf": csrf(client, "/configuracoes"), "token": "tok-1234567890",
+                                               "country": "br"}, follow_redirects=True)
+    html = r.get_data(as_text=True)
+    assert "LG ThinQ conectado: 2 aparelhos encontrados." in html
+    assert "tok-1234567890" not in html  # o token nunca volta para a página
+
+    key = api_key(client)
+    devs = {d["name"]: d for d in client.get("/api/devices", headers=key).get_json()["devices"]}
+    ac, wm = devs["Ar do quarto"], devs["Lavadora"]
+    assert ac["kind"] == "appliance" and ac["icon"] == "air-conditioner" and ac["online"]
+    assert ac["relays"] == [{"index": 1, "type": "relay", "name": "Ar do quarto", "state": "OFF"}]
+    assert ac["status"] == "Desligado"
+    assert [s["name"] for s in ac["sensors"]] == ["Temperatura", "Termina em"]
+    props = {p["id"]: p for p in ac["properties"]}
+    assert props["airConJobMode.currentJobMode"]["text"] == "Refrigerar"
+    assert {"value": "AIR_DRY", "label": "Desumidificar"} in props["airConJobMode.currentJobMode"]["options"]
+    assert props["temperature.targetTemperature"]["max"] == 30
+    assert wm["relays"] == [] and wm["status"] == "Em funcionamento · 35 min"
+
+    # ligar pelo mesmo caminho dos cartões (POWER), com quem mandou no diário
+    assert client.post(f"/api/devices/{ac['id']}/power", json={"state": "ON"}, headers=key).status_code == 200
+    assert lgfake.calls[-1][3] == {"operation": {"airConOperationMode": "POWER_ON"}}
+    hub.thinq_poll(ac["id"])
+    assert client.get(f"/api/devices/{ac['id']}", headers=key).get_json()["relays"][0]["state"] == "ON"
+    texts = [e["text"] for e in client.get("/api/logbook", headers=key).get_json()["entries"]]
+    assert "Ar do quarto ligou (por ana)" in texts
+
+    # propriedades: validação pelo perfil
+    r = client.post(f"/api/devices/{ac['id']}/property", json={"id": "temperature.targetTemperature", "value": 21}, headers=key)
+    assert r.status_code == 200 and lgfake.calls[-1][3] == {"temperature": {"targetTemperature": 21}}
+    assert client.post(f"/api/devices/{ac['id']}/property", json={"id": "temperature.targetTemperature", "value": 45},
+                       headers=key).status_code == 400
+    assert client.post(f"/api/devices/{ac['id']}/property", json={"id": "nada", "value": 1}, headers=key).status_code == 400
+    n = len(lgfake.calls)
+    assert client.post(f"/api/devices/{wm['id']}/power", json={"state": "ON"}, headers=key).status_code == 502
+    assert len(lgfake.calls) == n  # a lavadora não liga pela API: nada é enviado
+
+    # mudança de estado vai para o diário e o aparelho desconectado fica offline
+    lgfake.washer[0]["runState"]["currentState"] = "END"
+    hub.thinq_sync()
+    texts = [e["text"] for e in client.get("/api/logbook", headers=key).get_json()["entries"]]
+    assert "Lavadora: Estado → Fim" in texts
+    lgfake.washer_online = False
+    hub.thinq_sync()
+    assert not client.get(f"/api/devices/{wm['id']}", headers=key).get_json()["online"]
+
+    # histórico das medidas com o nome certo
+    keys = client.get(f"/api/devices/{ac['id']}/history", headers=key).get_json()["keys"]
+    assert {"key": "temperature.currentTemperature", "name": "Temperatura", "unit": "°C", "step": False} in keys
+
+    # páginas abrem
+    assert client.get(f"/dispositivos/{ac['id']}").status_code == 200
+    assert client.get("/").status_code == 200
+
+    # desligar a integração
+    client.post("/configuracoes/lg", data={"csrf": csrf(client, "/configuracoes"), "country": "BR", "remove": "1"})
+    assert hub.thinq_cfg["token"] == ""
+
+
+def test_thinq_bad_token(lgapp):
+    def denied(method, url, headers, body):
+        return 401, json.dumps({"error": {"code": "1103", "message": "Invalid token"}}).encode()
+    hub = lgapp.extensions["myhome_hub"]
+    hub._thinq_http = denied
+    client = lgapp.test_client()
+    login(client)
+    r = client.post("/configuracoes/lg", data={"csrf": csrf(client, "/configuracoes"), "token": "tok-errado-123",
+                                               "country": "BR"}, follow_redirects=True)
+    assert "token inválido ou expirado" in r.get_data(as_text=True)

@@ -138,6 +138,14 @@ function relayIsLight(dev, r) {
 
 function entities(dev) {
   const out = [];
+  if (dev.kind === "appliance") {
+    // Aparelho LG: um cartão só, com o resumo (e liga/desliga, quando o aparelho permite)
+    const r = dev.relays[0];
+    const on = r ? r.state === "ON" : !["—", "Desligado", "Em espera", "Fim"].includes((dev.status || "").split(" · ")[0]);
+    out.push({id: `${dev.id}-a`, dev, kind: "appliance", icon: dev.icon || "appliance", name: dev.name,
+              state: dev.status || "—", on, relay: r ? r.index : undefined});
+    return out;
+  }
   for (const r of dev.relays) {
     const light = relayIsLight(dev, r);
     const on = r.state === "ON";
@@ -243,12 +251,13 @@ async function overview(root) {
     // Resumo (como os "badges" do Home Assistant)
     const ents = visible.flatMap(entities);
     const lightsOn = ents.filter((e) => e.kind === "light" && e.on && e.dev.online).length;
-    const switchesOn = ents.filter((e) => e.kind === "switch" && e.on && e.dev.online).length;
+    const isSwitch = (e) => e.kind === "switch" || (e.kind === "appliance" && e.relay !== undefined);
+    const switchesOn = ents.filter((e) => isSwitch(e) && e.on && e.dev.online).length;
     const power = visible.reduce((s, d) => s + ((d.energy && d.online && d.energy.power) || 0), 0);
     const offline = visible.filter((d) => !d.online).length;
     const chips = h("div", {class: "chips"});
     chips.append(h("span", {class: "chip"}, ic("lightbulb"), lightsOn === 1 ? "1 luz acesa" : `${lightsOn} luzes acesas`));
-    if (ents.some((e) => e.kind === "switch")) chips.append(h("span", {class: "chip"}, ic("plug"), switchesOn === 1 ? "1 ligado" : `${switchesOn} ligados`));
+    if (ents.some(isSwitch)) chips.append(h("span", {class: "chip"}, ic("plug"), switchesOn === 1 ? "1 ligado" : `${switchesOn} ligados`));
     if (visible.some((d) => d.energy)) chips.append(h("a", {class: "chip", href: "/energia"}, ic("flash"), `${nf(power, 0)} W`));
     if (offline) chips.append(h("a", {class: "chip warn", href: "/dispositivos"}, ic("wifi-off"), `${offline} offline`));
     root.append(chips);
@@ -339,6 +348,44 @@ function hexToHue(hex) {
   return Math.round(((hue * 60) + 360) % 360);
 }
 
+async function sendProperty(dev, id, value) {
+  try { await api("POST", `/api/devices/${dev.id}/property`, {id, value}); toast("Enviado. O aparelho atualiza em alguns segundos."); }
+  catch (e) { toast(`Não foi possível enviar: ${e.message}`); }
+}
+
+// Uma propriedade de aparelho LG: lista de opções, liga/desliga, número ou só o valor.
+function propertyRow(dev, p, setBusy) {
+  let control;
+  const disabled = !dev.online;
+  if (p.writable && p.type === "boolean") {
+    const sw = h("input", {type: "checkbox", role: "switch", "aria-label": p.name, disabled});
+    sw.checked = p.value === true;
+    sw.addEventListener("change", () => sendProperty(dev, p.id, sw.checked));
+    control = h("label", {class: "toggle"}, sw);
+  } else if (p.writable && p.type === "enum") {
+    const sel = h("select", {"aria-label": p.name, disabled},
+      (p.options || []).map((o) => h("option", {value: JSON.stringify(o.value)}, o.label)));
+    sel.value = JSON.stringify(p.value);
+    if (sel.selectedIndex < 0) sel.prepend(h("option", {value: "", selected: true, disabled: true}, p.text));
+    sel.addEventListener("focus", () => setBusy(true));
+    sel.addEventListener("blur", () => setBusy(false));
+    sel.addEventListener("change", () => { setBusy(false); sendProperty(dev, p.id, JSON.parse(sel.value)); });
+    control = sel;
+  } else if (p.writable && (p.type === "range" || p.type === "number")) {
+    const input = h("input", {type: "number", value: p.value ?? "", min: p.min, max: p.max, step: p.step || 1, disabled, "aria-label": p.name});
+    input.addEventListener("focus", () => setBusy(true));
+    input.addEventListener("blur", () => setBusy(false));
+    const send = () => { if (input.value !== "") { setBusy(false); sendProperty(dev, p.id, Number(input.value)); } };
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") send(); });
+    control = h("span", {class: "prop-num"}, input, p.unit ? h("span", {class: "muted"}, p.unit) : null,
+      h("button", {class: "secondary", disabled, onclick: send}, "OK"));
+  } else {
+    control = h("div", {class: "value"}, p.text);
+  }
+  return h("div", {class: "ctrl-row prop-row"}, h("div", {class: "grow"}, h("div", {}, p.name),
+    p.writable && p.type !== "boolean" ? h("div", {class: "muted"}, p.text) : null), control);
+}
+
 async function devicePage(id, els) {
   let dev;
   let dragging = false;
@@ -356,7 +403,7 @@ async function devicePage(id, els) {
     const anyOn = ents.some((e) => e.on);
     const color = !dev.online ? "var(--muted)" : main.kind === "light" && anyOn ? "var(--light-on)"
       : main.kind === "switch" && anyOn ? "var(--switch-on)" : main.kind === "energy" ? "var(--energy)"
-      : main.kind === "shutter" ? "var(--shutter)" : "var(--sensor)";
+      : main.kind === "shutter" ? "var(--shutter)" : main.kind === "appliance" && anyOn ? "var(--switch-on)" : "var(--sensor)";
     els.head.replaceChildren(h("div", {class: "dev-head", style: {"--c": color}},
       h("div", {class: "ti"}, ic(main.icon)),
       h("div", {style: {flex: 1, minWidth: 0}},
@@ -372,7 +419,7 @@ async function devicePage(id, els) {
     // Controles
     const ctrl = els.controls;
     ctrl.replaceChildren();
-    const hasControls = dev.relays.length || dev.light || Object.keys(dev.shutters || {}).length;
+    const hasControls = dev.relays.length || dev.light || Object.keys(dev.shutters || {}).length || (dev.properties || []).length;
     ctrl.closest(".card").hidden = !hasControls;
     for (const r of dev.relays) {
       const light = relayIsLight(dev, r);
@@ -380,10 +427,11 @@ async function devicePage(id, els) {
       sw.checked = r.state === "ON";
       sw.addEventListener("change", () => sendPower(dev, r.index, sw.checked ? "ON" : "OFF"));
       ctrl.append(h("div", {class: `ctrl-row${r.state === "ON" ? " on" : ""}`, style: {"--c": light ? "var(--light-on)" : "var(--switch-on)"}},
-        ic(light ? "lightbulb" : "plug"),
+        ic(dev.kind === "appliance" ? (dev.icon || "appliance") : light ? "lightbulb" : "plug"),
         h("div", {class: "grow"}, h("div", {}, r.name), h("div", {class: "muted"}, r.state === "ON" ? (light ? "Acesa" : "Ligado") : r.state === "OFF" ? (light ? "Apagada" : "Desligado") : "—")),
         h("label", {class: "toggle"}, sw)));
     }
+    for (const p of dev.properties || []) ctrl.append(propertyRow(dev, p, (v) => { dragging = v; }));
     if (dev.light) {
       const L = dev.light;
       const box = h("div", {});
@@ -443,7 +491,13 @@ async function devicePage(id, els) {
       h("div", {class: "value"}, fmtSensor(s)))));
 
     // Informações
-    const kv = [
+    const kv = dev.source === "thinq" ? [
+      ["Estado", dev.online ? "Online" : "Offline"],
+      ["Tipo", dev.type_name || "—"],
+      ["Modelo", dev.model || "—"],
+      ["Última leitura", `${fmtDate(dev.last_seen)} (${ago(dev.last_seen)})`],
+      ["Conexão", "LG ThinQ (nuvem da LG, leitura a cada 2 minutos)"],
+    ] : [
       ["Estado", dev.online ? "Online" : "Offline"],
       ["Visto por último", `${fmtDate(dev.last_seen)} (${ago(dev.last_seen)})`],
       ["IP", dev.web_url ? h("a", {href: dev.web_url, target: "_blank", rel: "noopener"}, dev.ip) : (dev.ip || "—")],
