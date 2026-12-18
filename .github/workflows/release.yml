@@ -102,6 +102,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2
         run: |
           ./gradlew testDebugUnitTest assembleRelease -PversionName="${{ steps.v.outputs.version }}"
           cp app/build/outputs/apk/release/app-release.apk "myhome-${{ steps.v.outputs.tag }}.apk"
