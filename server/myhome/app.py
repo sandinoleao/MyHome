@@ -24,7 +24,7 @@ from . import smartthings as stc
 from .hub import Hub
 from .icons import ICONS, svg
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 USERNAME = re.compile(r"^[A-Za-z0-9._-]{2,32}$")
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -378,7 +378,10 @@ def create_app(config: dict | None = None) -> Flask:
     def device(device_id):
         dev = device_or_404(device_id)
         relay_custom = hub.devices[device_id]["relay_names"]
+        info = hub.devices[device_id]["info"]
+        relay_auto = {r["index"]: r["type"] for r in info.get("relays", [])}
         return render_template("device.html", page="devices", dev=dev, rooms=rooms(), relay_custom=relay_custom,
+                               relay_auto=relay_auto, relay_kinds=info.get("relay_kinds") or {},
                                custom_name=hub.devices[device_id]["name"],
                                keys=history_keys(device_id), log=logbook(30, device_id),
                                schedules=[s for s in schedules_list() if s["device_id"] == device_id])
@@ -399,6 +402,9 @@ def create_app(config: dict | None = None) -> Flask:
                       json.dumps(relay_names), device_id))
         conn.commit()
         hub.reload_device(device_id)
+        kinds = {k[5:]: v for k, v in request.form.items() if k.startswith("kind_") and k[5:].isdigit()}
+        if kinds:
+            hub.set_relay_kinds(device_id, kinds)
         flash("Aparelho salvo.")
         return redirect(url_for("device", device_id=device_id))
 
@@ -904,11 +910,17 @@ def create_app(config: dict | None = None) -> Flask:
             sets.append("relay_names = ?")
             args.append(json.dumps({str(k): clean_name(v) for k, v in data["relay_names"].items()
                                     if str(k).isdigit() and clean_name(v)}))
+        kinds = data.get("relay_types")
+        if kinds is not None:
+            if not isinstance(kinds, dict) or any(v not in ("light", "relay", "auto") for v in kinds.values()):
+                return jsonify(error='relay_types: {"1": "light"|"relay"|"auto"}'), 400
         if sets:
             conn = get_db()
             conn.execute(f"UPDATE devices SET {', '.join(sets)} WHERE id = ?", (*args, device_id))
             conn.commit()
             hub.reload_device(device_id)
+        if kinds:
+            hub.set_relay_kinds(device_id, kinds)
         return jsonify(hub.get_public(device_id))
 
     def command_result(device_id: int, commands: list[tuple[str, str]]):

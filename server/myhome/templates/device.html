@@ -58,6 +58,17 @@
       <label>Nome do relé {{ r.index }}<input name="relay_{{ r.index }}" value="{{ relay_custom.get(r.index|string, '') }}" maxlength="80" placeholder="{{ r.name }}"></label>
       {% endfor %}
     {% endif %}
+    {% for r in dev.relays if relay_auto.get(r.index) in ("light", "relay") and not (dev.light and relay_auto.get(r.index) == "light") %}
+      {% set auto = relay_auto.get(r.index) %}
+      {% set chosen = relay_kinds.get(r.index|string, "auto") %}
+      <label>{{ "Tipo do relé " ~ r.index if dev.relays|length > 1 else "Tipo" }}
+        <select name="kind_{{ r.index }}">
+          <option value="auto" {% if chosen == "auto" %}selected{% endif %}>Automático ({{ "luz" if auto == "light" else "tomada/interruptor" }})</option>
+          <option value="light" {% if chosen == "light" %}selected{% endif %}>Luz</option>
+          <option value="relay" {% if chosen == "relay" %}selected{% endif %}>Tomada ou interruptor</option>
+        </select>
+      </label>
+    {% endfor %}
     <label class="check"><input type="checkbox" name="hidden" {% if dev.hidden %}checked{% endif %}> Ocultar da Visão geral</label>
     {% if not rooms %}<p class="muted">Crie cômodos em <a href="{{ url_for('settings') }}">Configurações</a>.</p>{% endif %}
     <button class="primary">Salvar</button>

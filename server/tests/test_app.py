@@ -213,6 +213,40 @@ def test_http_device(app, tmp_path):
 
 # ---------------------------------------------------------------------- páginas e API
 
+def test_relay_type_setoption30_and_choice(client, hub):
+    # SetOption30 1: relé comum tratado como luz (como no Home Assistant)
+    basic = {**DISCOVERY_PLUG, "dn": "Abajur", "fn": ["Abajur"] + [None] * 7, "t": "abajur", "mac": "A4CF12340099",
+             "so": {**DISCOVERY_PLUG["so"], "30": 1}}
+    hub.handle("tasmota/discovery/A4CF12340099/config", json.dumps(basic))
+    lamp = hub.get_public(hub.by_topic["abajur"])
+    assert lamp["kind"] == "light" and lamp["relays"][0]["type"] == "light" and lamp["light"] is None
+    plug_id = feed_plug(hub)
+    bulb_id = feed_bulb(hub)
+    assert hub.get_public(plug_id)["kind"] == "switch"
+
+    login(client)
+    html = client.get(f"/dispositivos/{plug_id}").get_data(as_text=True)
+    assert "Automático (tomada/interruptor)" in html
+    assert 'name="kind_1"' not in client.get(f"/dispositivos/{bulb_id}").get_data(as_text=True)  # lâmpada de verdade
+
+    # o administrador escolhe "Luz" pela página
+    client.post(f"/dispositivos/{plug_id}", data={"csrf": csrf(client, f"/dispositivos/{plug_id}"),
+                                                  "name": "", "room_id": "", "kind_1": "light"})
+    d = hub.get_public(plug_id)
+    assert d["kind"] == "light" and d["relays"][0]["type"] == "light"
+    # a descoberta chega de novo: a escolha continua
+    hub.handle("tasmota/discovery/A4CF12345678/config", json.dumps(DISCOVERY_PLUG))
+    assert hub.get_public(plug_id)["relays"][0]["type"] == "light"
+
+    # pela API: volta ao automático; valor inválido é recusado
+    key = api_key(client)
+    r = client.patch(f"/api/devices/{plug_id}", json={"relay_types": {"1": "auto"}}, headers=key)
+    assert r.status_code == 200 and r.get_json()["kind"] == "switch"
+    assert client.patch(f"/api/devices/{plug_id}", json={"relay_types": {"1": "fan"}}, headers=key).status_code == 400
+    r = client.patch(f"/api/devices/{lamp['id']}", json={"relay_types": {"1": "relay"}}, headers=key)
+    assert r.get_json()["relays"][0]["type"] == "relay" and r.get_json()["kind"] == "switch"
+
+
 def test_login_required(client):
     assert client.get("/").status_code == 302
     assert client.get("/api/devices").status_code == 401

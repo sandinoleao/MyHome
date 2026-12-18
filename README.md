@@ -57,6 +57,11 @@ Backlog MqttHost 192.168.1.3; MqttPort 1883; SetOption19 0
   (integração Tasmota). Sem ela o MyHome também encontra o aparelho, pelas mensagens `tele`/`stat`.
 - Cada aparelho precisa de um `Topic` diferente.
 - Para medições mais frequentes (histórico e energia), use `TelePeriod 60` (o padrão é 300 segundos).
+- **Luz ou tomada**: o tipo de cada relé vem da descoberta. Lâmpadas, fitas LED e dimmers aparecem como
+  luz; relés comuns aparecem como tomada/interruptor, a menos que o Tasmota tenha `SetOption30 1` (a mesma
+  opção que o Home Assistant usa para tratar relés como luz). O administrador também pode escolher na
+  página do aparelho (**Tipo**: Automático, Luz ou Tomada ou interruptor), por exemplo para um Sonoff Basic
+  que acende uma lâmpada comum.
 - Aparelhos que só respondem por HTTP: **Dispositivos › Adicionar por IP** (com o usuário e a senha da
   página do Tasmota, se houver). O MyHome consulta `Status 0` a cada 30 segundos.
 

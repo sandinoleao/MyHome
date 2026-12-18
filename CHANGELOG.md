@@ -3,6 +3,19 @@
 Mudanças do MyHome. A versão fica no arquivo `VERSION`; ao mudar no `main`, o workflow
 **Release** publica o release `vX.Y.Z` com as notas da seção correspondente e a imagem Docker.
 
+## [1.5.0] - 2026-12-18
+
+### Adicionado
+
+- Tipo de cada relé escolhido pelo administrador na página do aparelho: **Automático**, **Luz** ou
+  **Tomada ou interruptor** (ex.: Sonoff Basic que acende uma lâmpada comum). A escolha vale na Visão geral
+  (ícone, cor, "luzes acesas"), na página, nos agendamentos e no app; pela API, `relay_types` no
+  `PATCH /api/devices/<id>`.
+
+### Corrigido
+
+- Tasmota com `SetOption30 1` (relés tratados como luz, como no Home Assistant) agora aparece como luz.
+
 ## [1.4.0] - 2026-12-18
 
 ### Adicionado

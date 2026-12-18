@@ -90,9 +90,15 @@ def parse_discovery(cfg: dict) -> dict:
     """Mensagem tasmota/discovery/<MAC>/config -> dados do aparelho."""
     relays = []
     names = cfg.get("fn") or []
+    # SetOption30 1: "trate meus relés como luz" (ex.: Sonoff Basic acendendo uma lâmpada comum)
+    so = cfg.get("so") if isinstance(cfg.get("so"), dict) else {}
+    hass_light = str(so.get("30", 0)) == "1"
     for i, kind in enumerate(cfg.get("rl") or []):
         if kind in RELAY_TYPES:
-            relays.append({"index": i + 1, "type": RELAY_TYPES[kind],
+            rtype = RELAY_TYPES[kind]
+            if rtype == "relay" and hass_light:
+                rtype = "light"
+            relays.append({"index": i + 1, "type": rtype,
                            "name": (names[i] if i < len(names) and names[i] else "")})
     lt = cfg.get("lt_st") or 0
     return {
@@ -110,6 +116,7 @@ def parse_discovery(cfg: dict) -> dict:
         "relays": relays,
         "light": LIGHT_TYPES.get(lt, []),
         "shutter": any(r["type"] == "shutter" for r in relays),
+        "hass_light": hass_light,
     }
 
 

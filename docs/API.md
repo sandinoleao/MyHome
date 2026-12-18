@@ -56,7 +56,7 @@ Cada aparelho:
 | `last_seen` | str/null | última mensagem recebida |
 | `source` | str | `mqtt`, `http`, `thinq` ou `smartthings` |
 | `ip`, `mac`, `model`, `firmware`, `hostname`, `web_url` | str | informações do aparelho |
-| `relays` | lista | `{"index": 1, "name": "Abajur", "type": "relay"\|"light"\|"shutter", "state": "ON"\|"OFF"\|null}` |
+| `relays` | lista | `{"index": 1, "name": "Abajur", "type": "relay"\|"light"\|"shutter", "state": "ON"\|"OFF"\|null}` (`type` já com a escolha do administrador) |
 | `light` | obj/null | `{"caps": ["dimmer","color","ct","white"], "relay": 1, "dimmer": 60, "color": "FF8000", "ct": 300, "hsb": [30,100,60], "white": 0}` |
 | `shutters` | obj | `{"1": 50}`: posição (%) de cada persiana |
 | `sensors` | lista | `{"key": "AM2301.Temperature", "name": "Temperatura", "unit": "°C", "value": 22.7, "icon": "thermometer", "source": "AM2301"}` |
@@ -95,10 +95,12 @@ Um aparelho (mesmos campos).
 ### `PATCH /api/devices/<id>` (administrador)
 
 ```json
-{"name": "TV", "room_id": 1, "hidden": false, "relay_names": {"1": "TV", "2": "Som"}}
+{"name": "TV", "room_id": 1, "hidden": false, "relay_names": {"1": "TV", "2": "Som"}, "relay_types": {"1": "light", "2": "auto"}}
 ```
 
-Todos os campos são opcionais; `room_id: null` tira do cômodo. Devolve o aparelho.
+Todos os campos são opcionais; `room_id: null` tira do cômodo. `relay_types` escolhe o tipo de cada relé de um
+Tasmota: `light` (luz), `relay` (tomada ou interruptor) ou `auto` (o detectado: `rl` da descoberta, com
+`SetOption30 1` contando como luz). Devolve o aparelho.
 
 ### Controle
 

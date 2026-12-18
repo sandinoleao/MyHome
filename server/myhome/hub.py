@@ -429,12 +429,41 @@ class Hub:
             return names[idx - 1]
         return f"{self.display_name(dev)} {idx}"
 
+    RELAY_KINDS = ("light", "relay")
+
+    @staticmethod
+    def relay_type(dev: dict, relay: dict) -> str:
+        """Tipo do relé: o escolhido pelo administrador (luz ou tomada/interruptor) ou o detectado."""
+        chosen = (dev["info"].get("relay_kinds") or {}).get(str(relay["index"]))
+        if chosen in Hub.RELAY_KINDS and relay["type"] in Hub.RELAY_KINDS:
+            return chosen
+        return relay["type"]
+
+    def set_relay_kinds(self, device_id: int, kinds: dict) -> None:
+        """{"1": "light"|"relay"|"auto"}: auto (ou ausente) volta ao tipo detectado."""
+        with self.lock:
+            dev = self.devices.get(device_id)
+            if not dev or dev["source"] not in ("mqtt", "http"):
+                return
+            current = dict(dev["info"].get("relay_kinds") or {})
+            for k, v in kinds.items():
+                k = str(k)
+                if not k.isdigit():
+                    continue
+                if v in self.RELAY_KINDS:
+                    current[k] = v
+                else:
+                    current.pop(k, None)
+            dev["info"]["relay_kinds"] = current
+            self._save(dev)
+            self._emit_device(dev)
+
     def public(self, dev: dict) -> dict:
         if dev["source"] in CLOUD:
             return self._cloud_public(dev)
         info, st = dev["info"], dev["state"]
         power = st.get("power", {})
-        relays = [{"index": r["index"], "type": r["type"], "name": self.relay_name(dev, r["index"]),
+        relays = [{"index": r["index"], "type": self.relay_type(dev, r), "name": self.relay_name(dev, r["index"]),
                    "state": power.get(str(r["index"]))} for r in info.get("relays", [])]
         values = st.get("values", {})
         sensors = []
@@ -451,7 +480,9 @@ class Hub:
         if light_caps:
             light_relay = next((r["index"] for r in relays if r["type"] == "light"), relays[0]["index"] if relays else 1)
             light = {"caps": light_caps, "relay": light_relay, **st.get("light", {})}
-        kind = ("light" if light else "shutter" if info.get("shutter") or st.get("shutters")
+        plain = [r for r in relays if r["type"] != "shutter"]
+        kind = ("light" if light or (plain and all(r["type"] == "light" for r in plain))
+                else "shutter" if info.get("shutter") or st.get("shutters")
                 else "switch" if relays else "sensor")
         room = self.rooms.get(dev["room_id"]) if dev["room_id"] else None
         ip = info.get("ip") or (dev["http_host"] if dev["source"] == "http" else "")
