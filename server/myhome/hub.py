@@ -577,9 +577,27 @@ class Hub:
 
     def stop(self) -> None:
         self._stop.set()
-        if self.client is not None:
-            self.client.loop_stop()
-            self.client.disconnect()
+        self._stop_mqtt()
+
+    def _stop_mqtt(self) -> None:
+        client, self.client = self.client, None
+        if client is not None:
+            client.disconnect()
+            client.loop_stop()
+
+    def reconfigure(self, host: str, port: int, user: str, password: str) -> None:
+        """Troca o broker (Configurações): desconecta do atual e conecta ao novo, sem reiniciar o servidor."""
+        self.cfg.update(host=host, port=int(port), user=user, password=password)
+        if self._publish is not None:  # testes: MQTT simulado
+            return
+        self._stop_mqtt()
+        was = self.connected
+        self.connected = False
+        self.last_error = ""
+        if was:
+            self._emit({"type": "mqtt", "connected": False})
+        if host and not self._stop.is_set():
+            self._start_mqtt()
 
     def _start_mqtt(self) -> None:
         import paho.mqtt.client as mqtt
@@ -590,6 +608,8 @@ class Hub:
         client.reconnect_delay_set(1, 60)
 
         def on_connect(c, _userdata, _flags, reason, _props=None):
+            if c is not self.client:  # cliente antigo (o broker foi trocado)
+                return
             if reason.is_failure:
                 self.last_error = str(reason)
                 print(f"[MyHome] MQTT recusou a conexão: {reason}", flush=True)
@@ -604,20 +624,31 @@ class Hub:
             self._emit({"type": "mqtt", "connected": True})
             self.discover()
 
-        def on_disconnect(_c, _userdata, _flags, reason, _props=None):
+        def on_disconnect(c, _userdata, _flags, reason, _props=None):
+            if c is not self.client:
+                return
             self.connected = False
             self.last_error = str(reason)
             print(f"[MyHome] MQTT desconectado: {reason}", flush=True)
             self._emit({"type": "mqtt", "connected": False})
 
-        def on_message(_c, _userdata, msg):
-            self.handle(msg.topic, msg.payload)
+        def on_connect_fail(c, _userdata):
+            if c is self.client:
+                self.last_error = "sem resposta do broker"
+
+        def on_message(c, _userdata, msg):
+            if c is self.client:
+                self.handle(msg.topic, msg.payload)
 
         client.on_connect = on_connect
         client.on_disconnect = on_disconnect
         client.on_message = on_message
+        client.on_connect_fail = on_connect_fail
         self.client = client
-        client.connect_async(self.cfg["host"], int(self.cfg["port"]), keepalive=60)
+        try:
+            client.connect_async(self.cfg["host"], int(self.cfg["port"]), keepalive=60)
+        except (OSError, ValueError) as e:
+            self.last_error = str(e)
         client.loop_start()
 
     def _http_loop(self) -> None:

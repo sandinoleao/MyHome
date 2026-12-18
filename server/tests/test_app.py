@@ -334,3 +334,42 @@ def test_events_stream(client, hub):
     chunk = chunk.decode() if isinstance(chunk, bytes) else chunk
     assert chunk.startswith("event: ")
     r.close()
+
+
+def test_broker_settings(client, hub, app, tmp_path, sent):
+    login(client)
+    token = csrf(client, "/configuracoes")
+    assert hub.cfg["host"] == ""
+
+    r = client.post("/configuracoes/broker", data={"csrf": token, "host": "192.168.1.3", "port": "1884",
+                                                    "user": "myhome", "password": "pw1"}, follow_redirects=True)
+    assert r.status_code == 200
+    assert (hub.cfg["host"], hub.cfg["port"], hub.cfg["user"], hub.cfg["password"]) == ("192.168.1.3", 1884, "myhome", "pw1")
+    html = r.get_data(as_text=True)
+    assert 'value="192.168.1.3"' in html and "pw1" not in html  # a senha nunca volta para a página
+    assert "MqttHost 192.168.1.3; MqttPort 1884" in html
+
+    # senha em branco mantém a atual; a caixa "Remover a senha" apaga
+    client.post("/configuracoes/broker", data={"csrf": token, "host": "broker.local", "port": "1883", "user": "myhome", "password": ""})
+    assert (hub.cfg["host"], hub.cfg["password"]) == ("broker.local", "pw1")
+    client.post("/configuracoes/broker", data={"csrf": token, "host": "broker.local", "port": "1883", "user": "myhome",
+                                               "clear_password": "1"})
+    assert hub.cfg["password"] == ""
+
+    # valores inválidos não são salvos
+    for bad in ({"host": "http://x", "port": "1883"}, {"host": "x", "port": "70000"}, {"host": "x", "port": "abc"}):
+        r = client.post("/configuracoes/broker", data={"csrf": token, "user": "", **bad}, follow_redirects=True)
+        assert "inválid" in r.get_data(as_text=True)
+    assert hub.cfg["host"] == "broker.local"
+
+    # fica salvo no banco: um servidor novo com o mesmo banco usa o mesmo broker
+    again = create_app({"DATABASE": app.config["DATABASE"], "START_HUB": False, "MQTT_PUBLISH": lambda t, p: None})
+    assert again.extensions["myhome_hub"].cfg["host"] == "broker.local"
+
+    # usuário comum não altera o broker
+    client.post("/usuarios", data={"csrf": csrf(client, "/usuarios"), "username": "bia", "password": "segredo456"})
+    other = app.test_client()
+    login(other, "bia", "segredo456")
+    r = other.post("/configuracoes/broker", data={"csrf": csrf(other, "/"), "host": "evil", "port": "1883"})
+    assert r.status_code == 403
+    assert hub.cfg["host"] == "broker.local"

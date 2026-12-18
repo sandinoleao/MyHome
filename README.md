@@ -43,7 +43,9 @@ O MyHome conversa com o Tasmota pelos tópicos padrão (`FullTopic` `%prefix%/%t
 | `stat/<topic>/RESULT`, `stat/<topic>/POWER<n>`, `stat/<topic>/STATUS*` | respostas aos comandos |
 | `cmnd/<topic>/<comando>` | comandos enviados pelo MyHome |
 
-Para ligar um Tasmota ao broker, use o console dele (**Tools › Console**):
+O broker é definido pelo administrador em **Configurações › Broker MQTT**. Para ligar um Tasmota ao mesmo
+broker, use o console dele (**Tools › Console**); o comando pronto, com o endereço salvo, aparece em
+**Configurações**:
 
 ```
 Backlog MqttHost 192.168.1.3; MqttPort 1883; SetOption19 0
@@ -66,7 +68,6 @@ A ideia é migrar aos poucos e, no futuro, desligar a integração Tasmota do Ho
 
 ```bash
 docker run -d --name myhome --restart unless-stopped -p 8080:8080 \
-  -e MYHOME_MQTT_HOST=192.168.1.3 \
   -e MYHOME_USER=admin -e MYHOME_PASSWORD='troque-esta-senha' \
   -v myhome-data:/data ghcr.io/sandinoleao/myhome:latest
 ```
@@ -77,9 +78,6 @@ Ou `docker compose up -d` com o [`server/docker-compose.yml`](server/docker-comp
 
 | Variável | Padrão | Uso |
 |---|---|---|
-| `MYHOME_MQTT_HOST` | vazio (sem MQTT) | endereço do broker MQTT |
-| `MYHOME_MQTT_PORT` | `1883` | porta do broker |
-| `MYHOME_MQTT_USER` / `MYHOME_MQTT_PASSWORD` | vazio | login no broker, se ele exigir |
 | `MYHOME_MQTT_CLIENT_ID` | `myhome` | identificação no broker |
 | `MYHOME_DISCOVERY_PREFIX` | `tasmota/discovery` | prefixo da descoberta nativa do Tasmota |
 | `MYHOME_GROUP_TOPIC` | `tasmotas` | tópico de grupo usado em **Buscar** |
@@ -89,7 +87,11 @@ Ou `docker compose up -d` com o [`server/docker-compose.yml`](server/docker-comp
 | `TZ` | `America/Sao_Paulo` | fuso das datas e dos agendamentos |
 | `PORT` | `8080` | porta HTTP |
 
-Mantenha o volume `/data`: sem ele, aparelhos, histórico e usuários somem ao recriar o contêiner.
+O **broker MQTT** (endereço, porta, usuário e senha) não vai no contêiner: depois do primeiro login, o
+administrador informa em **Configurações › Broker MQTT**. O MyHome guarda no banco e se reconecta na hora
+ao salvar, sem reiniciar. Sem broker, só os aparelhos HTTP funcionam.
+
+Mantenha o volume `/data`: sem ele, aparelhos, histórico, usuários e o broker somem ao recriar o contêiner.
 Sem `MYHOME_PASSWORD`, a senha do primeiro administrador aparece no log:
 
 ```bash
@@ -114,7 +116,7 @@ Para acesso fora de casa, use um proxy reverso com HTTPS (ou a VPN).
 cd server
 pip install -r requirements.txt pytest
 python -m pytest -q tests
-MYHOME_DB=./dev.db MYHOME_PASSWORD=segredo123 MYHOME_MQTT_HOST=192.168.1.3 python -m myhome
+MYHOME_DB=./dev.db MYHOME_PASSWORD=segredo123 python -m myhome   # broker em Configurações
 ```
 
 Estrutura:

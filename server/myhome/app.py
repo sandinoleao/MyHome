@@ -21,7 +21,7 @@ from . import tasmota as tm
 from .hub import Hub
 from .icons import ICONS, svg
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 USERNAME = re.compile(r"^[A-Za-z0-9._-]{2,32}$")
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -41,10 +41,6 @@ def create_app(config: dict | None = None) -> Flask:
         TIMEZONE=os.environ.get("TZ", "America/Sao_Paulo"),
         INITIAL_USER=_env("USER", "admin"),
         INITIAL_PASSWORD=_env("PASSWORD"),
-        MQTT_HOST=_env("MQTT_HOST"),
-        MQTT_PORT=int(_env("MQTT_PORT", "1883")),
-        MQTT_USER=_env("MQTT_USER"),
-        MQTT_PASSWORD=_env("MQTT_PASSWORD"),
         MQTT_CLIENT_ID=_env("MQTT_CLIENT_ID", "myhome"),
         DISCOVERY_PREFIX=_env("DISCOVERY_PREFIX", "tasmota/discovery"),
         GROUP_TOPIC=_env("GROUP_TOPIC", "tasmotas"),
@@ -65,11 +61,11 @@ def create_app(config: dict | None = None) -> Flask:
     with db.connect(app.config["DATABASE"]) as conn:
         app.secret_key = _secret_key(conn)
         _ensure_admin(app, conn)
+        broker = load_broker(conn)
 
     tz = ZoneInfo(app.config["TIMEZONE"])
     hub = Hub(app.config["DATABASE"], mqtt={
-        "host": app.config["MQTT_HOST"], "port": app.config["MQTT_PORT"], "user": app.config["MQTT_USER"],
-        "password": app.config["MQTT_PASSWORD"], "client_id": app.config["MQTT_CLIENT_ID"],
+        **broker, "client_id": app.config["MQTT_CLIENT_ID"],
         "discovery_prefix": app.config["DISCOVERY_PREFIX"], "group_topic": app.config["GROUP_TOPIC"],
     }, history_days=app.config["HISTORY_DAYS"], publish=app.config.get("MQTT_PUBLISH"),
         http_get=app.config.get("HTTP_GET"))
@@ -204,7 +200,7 @@ def create_app(config: dict | None = None) -> Flask:
                 "me": user if user and "username" in user else None,
                 "icon": lambda name, size=24, cls="icon": Markup(svg(name, size, cls)),
                 "icons_json": ICONS_JSON,
-                "mqtt_connected": hub.connected, "mqtt_configured": bool(app.config["MQTT_HOST"]) or hub.connected}
+                "mqtt_connected": hub.connected, "mqtt_configured": bool(hub.cfg["host"]) or hub.connected}
 
     @app.template_filter("dt")
     def format_dt(iso: str) -> str:
@@ -508,6 +504,40 @@ def create_app(config: dict | None = None) -> Flask:
         return render_template("settings.html", page="settings", rooms=rooms(), cfg=app.config, hub=hub,
                                counts={r["room_id"]: r["n"] for r in get_db().execute(
                                    "SELECT room_id, COUNT(*) AS n FROM devices GROUP BY room_id")})
+
+    @app.post("/configuracoes/broker")
+    @admin_required
+    def save_broker():
+        f = request.form
+        host = (f.get("host") or "").strip()
+        user = (f.get("user") or "").strip()
+        port_text = (f.get("port") or "1883").strip()
+        if host and not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]{1,253}", host):
+            flash("Endereço do broker inválido: use o IP ou o nome, sem http:// nem porta.")
+            return redirect(url_for("settings"))
+        if not port_text.isdigit() or not 1 <= int(port_text) <= 65535:
+            flash("Porta inválida (1 a 65535).")
+            return redirect(url_for("settings"))
+        password = hub.cfg["password"] if user else ""
+        if user and (f.get("password") or f.get("clear_password")):
+            password = "" if f.get("clear_password") else f.get("password")
+        conn = get_db()
+        save_broker_settings(conn, host, int(port_text), user, password)
+        conn.commit()
+        hub.reconfigure(host, int(port_text), user, password)
+        if not host:
+            flash("MQTT desligado. Só os aparelhos HTTP continuam funcionando.")
+        else:
+            for _ in range(30):  # espera a conexão por até 3 segundos para dar o resultado
+                if hub.connected or hub.last_error:
+                    break
+                time.sleep(0.1)
+            if hub.connected:
+                flash(f"Conectado ao broker {host}:{port_text}.")
+            else:
+                flash(f"Broker salvo. Ainda sem conexão com {host}:{port_text}"
+                      + (f" ({hub.last_error})." if hub.last_error else "; o MyHome segue tentando."))
+        return redirect(url_for("settings"))
 
     @app.post("/comodos")
     @admin_required
@@ -1027,6 +1057,25 @@ def _secret_key(conn) -> str:
     key = secrets.token_hex(32)
     conn.execute("INSERT INTO settings (key, value) VALUES ('secret_key', ?)", (key,))
     return key
+
+
+BROKER_KEYS = {"host": "mqtt_host", "port": "mqtt_port", "user": "mqtt_user", "password": "mqtt_password"}
+
+
+def load_broker(conn) -> dict:
+    """Broker MQTT salvo em Configurações (tabela settings). Sem endereço, o MQTT fica desligado."""
+    rows = {r["key"]: r["value"] for r in conn.execute(
+        "SELECT key, value FROM settings WHERE key IN (?, ?, ?, ?)", tuple(BROKER_KEYS.values()))}
+    port = rows.get("mqtt_port", "1883")
+    return {"host": rows.get("mqtt_host", ""), "port": int(port) if port.isdigit() else 1883,
+            "user": rows.get("mqtt_user", ""), "password": rows.get("mqtt_password", "")}
+
+
+def save_broker_settings(conn, host: str, port: int, user: str, password: str) -> None:
+    values = {"host": host, "port": str(port), "user": user, "password": password}
+    for k, key in BROKER_KEYS.items():
+        conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, values[k]))
 
 
 def _ensure_admin(app: Flask, conn) -> None:

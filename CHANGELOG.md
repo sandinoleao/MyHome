@@ -3,6 +3,25 @@
 Mudanças do MyHome. A versão fica no arquivo `VERSION`; ao mudar no `main`, o workflow
 **Release** publica o release `vX.Y.Z` com as notas da seção correspondente e a imagem Docker.
 
+## [1.2.0] - 2026-12-18
+
+### Adicionado
+
+- **Configurações › Broker MQTT**: o administrador define endereço, porta, usuário e senha do broker na
+  página. O MyHome guarda no banco e se reconecta na hora ao salvar, sem reiniciar, e mostra se conectou.
+  Endereço vazio desliga o MQTT (só os aparelhos HTTP continuam). A senha nunca volta para a página: em
+  branco mantém a atual, e há a opção **Remover a senha**.
+
+### Removido
+
+- Variáveis de ambiente do broker (`MYHOME_MQTT_HOST`, `MYHOME_MQTT_PORT`, `MYHOME_MQTT_USER` e
+  `MYHOME_MQTT_PASSWORD`): o contêiner é criado sem elas.
+
+### Atualizando
+
+- Quem usava essas variáveis precisa informar o broker uma vez em **Configurações › Broker MQTT** depois de
+  atualizar; até lá, o MyHome fica sem MQTT.
+
 ## [1.1.0] - 2026-12-17
 
 Primeira versão do **app Android** do MyHome, publicado junto do servidor (`myhome-v1.1.0.apk`).
